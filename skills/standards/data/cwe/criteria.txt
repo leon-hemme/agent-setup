@@ -1,0 +1,870 @@
+# CWE Top 25 plus selected weaknesses: normalized extract, see SOURCE.md
+
+== cwe:CWE-20 | Class | Improper Input Validation
+link: https://cwe.mitre.org/data/definitions/20.html
+list: Top 25 (2025)
+The product receives input or data, but it does not validate or incorrectly validates that the input has the properties that are required to process the data safely and correctly.
+mitigations:
+- (Architecture and Design) Consider using language-theoretic security (LangSec) techniques that characterize inputs using a formal language and build recognizers for that language.
+  This effectively requires parsing to be a distinct layer that effectively enforces a boundary between raw input and internal data representations, instead of allowing parser code to be scattered throughout the program, where it could be subject to errors or inconsistencies that create weaknesses. [REF-1109] [REF-1110] [REF-1111]
+- (Architecture and Design) Use an input validation framework such as Struts or the OWASP ESAPI Validation API.
+  Note that using a framework does not automatically address all input validation problems; be mindful of weaknesses that could arise from misusing the framework itself (CWE-1173).
+- (Architecture and Design Implementation) Understand all the potential areas where untrusted inputs can enter the product, including but not limited to: parameters or arguments, cookies, anything read from the network, environment variables, reverse DNS lookups, query results, request headers, URL components, e-mail, files, filenames, databases, and any external systems that provide data to the application.
+  Remember that such inputs may be obtained indirectly through API calls.
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+- (Architecture and Design) For any security checks that are performed on the client side, ensure that these checks are duplicated on the server side, in order to avoid CWE-602.
+  Attackers can bypass the client-side checks by modifying values after the checks have been performed, or by changing the client to remove the client-side checks entirely.
+  Then, these modified values would be submitted to the server.
+  Even though client-side checks provide minimal benefits with respect to server-side security, they are still useful.
+  First, they can support intrusion detection.
+  If the server receives input that should have been rejected by the client, then it may be an indication of an attack.
+  Second, client-side error-checking can provide helpful feedback to the user about the expectations for valid input.
+  Third, there may be a reduction in server-side processing time for accidental input errors, although this is typically a small savings.
+- (Implementation) When your application combines data from multiple sources, perform the validation after the sources have been combined.
+  The individual data elements may pass the validation step but violate the intended restrictions after they have been combined.
+- (Implementation) Be especially careful to validate all input when invoking code that crosses language boundaries, such as from an interpreted language to native code.
+  This could create an unexpected interaction between the language boundaries.
+  Ensure that you are not violating any of the expectations of the language with which you are interfacing.
+  For example, even though Java may not be susceptible to buffer overflows, providing a large argument in a call to native code might trigger an overflow.
+- (Implementation) Directly convert your input type into the expected data type, such as using a conversion function that translates a string into a number.
+  After converting to the expected data type, ensure that the input's values fall within the expected range of allowable values and that multi-field consistencies are maintained.
+- (Implementation) Inputs should be decoded and canonicalized to the application's current internal representation before being validated (CWE-180, CWE-181).
+  Make sure that your application does not inadvertently decode the same input twice (CWE-174).
+  Such errors could be used to bypass allowlist schemes by introducing dangerous inputs after they have been checked.
+  Use libraries such as the OWASP ESAPI Canonicalization control.
+  Consider performing repeated canonicalization until your input does not change any more.
+  This will avoid double-decoding and similar scenarios, but it might inadvertently modify inputs that are allowed to contain properly-encoded dangerous content.
+- (Implementation) When exchanging data between components, ensure that both components are using the same character encoding.
+  Ensure that the proper encoding is applied at each interface.
+  Explicitly set the encoding you are using whenever the protocol allows you to do so.
+
+== cwe:CWE-22 | Base | Improper Limitation of a Pathname to a Restricted Directory
+link: https://cwe.mitre.org/data/definitions/22.html
+list: Top 25 (2025)
+also known as: Path traversal, Directory traversal, Path transversal
+The product uses external input to construct a pathname that is intended to identify a file or directory that is located underneath a restricted parent directory, but the product does not properly neutralize special elements within the pathname that can cause the pathname to resolve to a location that is outside of the restricted directory.
+Many file operations are intended to take place within a restricted directory.
+By using special elements such as .. and / separators, attackers can escape outside of the restricted location to access files or directories that are elsewhere on the system.
+One of the most common special elements is the ../ sequence, which in most modern operating systems is interpreted as the parent directory of the current location.
+This is referred to as relative path traversal.
+Path traversal also covers the use of absolute pathnames such as /usr/local/bin to access unexpected files.
+This is referred to as absolute path traversal.
+mitigations:
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+  When validating filenames, use stringent allowlists that limit the character set to be used.
+  If feasible, only allow a single . character in the filename to avoid weaknesses such as CWE-23, and exclude directory separators such as / to avoid CWE-36.
+  Use a list of allowable file extensions, which will help to avoid CWE-434.
+  Do not rely exclusively on a filtering mechanism that removes potentially dangerous characters.
+  This is equivalent to a denylist, which may be incomplete (CWE-184).
+  For example, filtering / is insufficient protection if the filesystem also supports the use of as a directory separator.
+  Another possible error could occur when the filtering is applied in a way that still produces dangerous data (CWE-182).
+  For example, if ../ sequences are removed from the .../...// string in a sequential fashion, two instances of ../ would be removed from the original string, but the remaining characters would still form the ../ string.
+- (Architecture and Design) For any security checks that are performed on the client side, ensure that these checks are duplicated on the server side, in order to avoid CWE-602.
+  Attackers can bypass the client-side checks by modifying values after the checks have been performed, or by changing the client to remove the client-side checks entirely.
+  Then, these modified values would be submitted to the server.
+- (Implementation) Inputs should be decoded and canonicalized to the application's current internal representation before being validated (CWE-180).
+  Make sure that the application does not decode the same input twice (CWE-174).
+  Such errors could be used to bypass allowlist validation schemes by introducing dangerous inputs after they have been checked.
+  Use a built-in path canonicalization function (such as realpath() in C) that produces the canonical version of the pathname, which effectively removes .. sequences and symbolic links (CWE-23, CWE-59).
+  This includes: realpath() in C getCanonicalPath() in Java GetFullPath() in ASP.NET realpath() or abs_path() in Perl realpath() in PHP
+- (Architecture and Design) Use a vetted library or framework that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid [REF-1482].
+- (Operation) Use an application firewall that can detect attacks against this weakness.
+  It can be beneficial in cases in which the code cannot be fixed (because it is controlled by a third party), as an emergency prevention measure while more comprehensive software assurance measures are applied, or to provide defense in depth [REF-1481].
+- (Architecture and Design Operation) Run your code using the lowest privileges that are required to accomplish the necessary tasks [REF-76].
+  If possible, create isolated accounts with limited privileges that are only used for a single task.
+  That way, a successful attack will not immediately give the attacker access to the rest of the software or its environment.
+  For example, database applications rarely need to run as the database administrator, especially in day-to-day operations.
+- (Architecture and Design) When the set of acceptable objects, such as filenames or URLs, is limited or known, create a mapping from a set of fixed input values (such as numeric IDs) to the actual filenames or URLs, and reject all other inputs.
+  For example, ID 1 could map to inbox.txt and ID 2 could map to profile.txt.
+  Features such as the ESAPI AccessReferenceMap [REF-185] provide this capability.
+- (Architecture and Design Operation) Run the code in a jail or similar sandbox environment that enforces strict boundaries between the process and the operating system.
+  This may effectively restrict which files can be accessed in a particular directory or which commands can be executed by the software.
+  OS-level examples include the Unix chroot jail, AppArmor, and SELinux.
+  In general, managed code may provide some protection.
+  For example, java.io.FilePermission in the Java SecurityManager allows the software to specify restrictions on file operations.
+  This may not be a feasible solution, and it only limits the impact to the operating system; the rest of the application may still be subject to compromise.
+  Be careful to avoid CWE-243 and other weaknesses related to jails.
+- (Architecture and Design Operation) Store library, include, and utility files outside of the web document root, if possible.
+  Otherwise, store them in a separate directory and use the web server's access control capabilities to prevent attackers from directly requesting them.
+  One common practice is to define a fixed constant in each calling program, then check for the existence of the constant in the library/include file; if the constant does not exist, then the file was directly requested, and it can exit immediately.
+  This significantly reduces the chance of an attacker being able to bypass any protection mechanisms that are in the base program but not in the include files.
+  It will also reduce the attack surface.
+- (Implementation) Ensure that error messages only contain minimal details that are useful to the intended audience and no one else.
+  The messages need to strike the balance between being too cryptic (which can confuse users) or being too detailed (which may reveal more than intended).
+  The messages should not reveal the methods that were used to determine the error.
+  Attackers can use detailed information to refine or optimize their original attack, thereby increasing their chances of success.
+  If errors must be captured in some detail, record them in log messages, but consider what could occur if the log messages can be viewed by attackers.
+  Highly sensitive information such as passwords should never be saved to log files.
+  Avoid inconsistent messaging that might accidentally tip off an attacker about internal state, such as whether a user account exists or not.
+  In the context of path traversal, error messages which disclose path information can help attackers craft the appropriate attack strings to move through the file system hierarchy.
+- (Operation Implementation) When using PHP, configure the application so that it does not use register_globals.
+  During implementation, develop the application so that it does not rely on this feature, but be wary of implementing a register_globals emulation that is subject to weaknesses such as CWE-95, CWE-621, and similar issues.
+
+== cwe:CWE-77 | Class | Improper Neutralization of Special Elements used in a Command
+link: https://cwe.mitre.org/data/definitions/77.html
+list: Top 25 (2025)
+also known as: Command injection
+The product constructs all or part of a command using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended command when it is sent to a downstream component.
+Many protocols and products have their own custom command language.
+While OS or shell command strings are frequently discovered and targeted, developers may not realize that these other command languages might also be vulnerable to attacks.
+mitigations:
+- (Architecture and Design) If at all possible, use library calls rather than external processes to recreate the desired functionality.
+- (Implementation) If possible, ensure that all external commands called from the program are statically created.
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+- (Operation) Run time: Run time policy enforcement may be used in an allowlist fashion to prevent use of any non-sanctioned commands.
+- (System Configuration) Assign permissions that prevent the user from accessing/opening privileged files.
+
+== cwe:CWE-78 | Base | Improper Neutralization of Special Elements used in an OS Command
+link: https://cwe.mitre.org/data/definitions/78.html
+list: Top 25 (2025)
+also known as: Shell injection, Shell metacharacters, OS Command Injection
+The product constructs all or part of an OS command using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended OS command before it is sent to a downstream component.
+mitigations:
+- (Architecture and Design) If at all possible, use library calls rather than external processes to recreate the desired functionality.
+- (Architecture and Design Operation) Run the code in a jail or similar sandbox environment that enforces strict boundaries between the process and the operating system.
+  This may effectively restrict which files can be accessed in a particular directory or which commands can be executed by the software.
+  OS-level examples include the Unix chroot jail, AppArmor, and SELinux.
+  In general, managed code may provide some protection.
+  For example, java.io.FilePermission in the Java SecurityManager allows the software to specify restrictions on file operations.
+  This may not be a feasible solution, and it only limits the impact to the operating system; the rest of the application may still be subject to compromise.
+  Be careful to avoid CWE-243 and other weaknesses related to jails.
+- (Architecture and Design) For any data that will be used to generate a command to be executed, keep as much of that data out of external control as possible.
+  For example, in web applications, this may require storing the data locally in the session's state instead of sending it out to the client in a hidden form field.
+- (Architecture and Design) For any security checks that are performed on the client side, ensure that these checks are duplicated on the server side, in order to avoid CWE-602.
+  Attackers can bypass the client-side checks by modifying values after the checks have been performed, or by changing the client to remove the client-side checks entirely.
+  Then, these modified values would be submitted to the server.
+- (Architecture and Design) Use a vetted library or framework that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid.
+  For example, consider using the ESAPI Encoding control [REF-45] or a similar tool, library, or framework.
+  These will help the programmer encode outputs in a manner less prone to error.
+- (Implementation) While it is risky to use dynamically-generated query strings, code, or commands that mix control and data together, sometimes it may be unavoidable.
+  Properly quote arguments and escape any special characters within those arguments.
+  The most conservative approach is to escape or filter all characters that do not pass an extremely strict allowlist (such as everything that is not alphanumeric or white space).
+  If some special characters are still needed, such as white space, wrap each argument in quotes after the escaping/filtering step.
+  Be careful of argument injection (CWE-88).
+- (Implementation) If the program to be executed allows arguments to be specified within an input file or from standard input, then consider using that mode to pass arguments instead of the command line.
+- (Architecture and Design) If available, use structured mechanisms that automatically enforce the separation between data and code.
+  These mechanisms may be able to provide the relevant quoting, encoding, and validation automatically, instead of relying on the developer to provide this capability at every point where output is generated.
+  Some languages offer multiple functions that can be used to invoke commands.
+  Where possible, identify any function that invokes a command shell using a single string, and replace it with a function that requires individual arguments.
+  These functions typically perform appropriate quoting and filtering of arguments.
+  For example, in C, the system() function accepts a string that contains the entire command to be executed, whereas execl(), execve(), and others require an array of strings, one for each argument.
+  In Windows, CreateProcess() only accepts one command at a time.
+  In Perl, if system() is provided with an array of arguments, then it will quote each of the arguments.
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+  When constructing OS command strings, use stringent allowlists that limit the character set based on the expected value of the parameter in the request.
+  This will indirectly limit the scope of an attack, but this technique is less important than proper output encoding and escaping.
+  Note that proper output encoding, escaping, and quoting is the most effective solution for preventing OS command injection, although input validation may provide some defense-in-depth.
+  This is because it effectively limits what will appear in output.
+  Input validation will not always prevent OS command injection, especially if you are required to support free-form text fields that could contain arbitrary characters.
+  For example, when invoking a mail program, you might need to allow the subject field to contain otherwise-dangerous inputs like ; and > characters, which would need to be escaped or otherwise handled.
+  In this case, stripping the character might reduce the risk of OS command injection, but it would produce incorrect behavior because the subject field would not be recorded as the user intended.
+  This might seem to be a minor inconvenience, but it could be more important when the program relies on well-structured subject lines in order to pass messages to other components.
+  Even if you make a mistake in your validation (such as forgetting one out of 100 input fields), appropriate encoding is still likely to protect you from injection-based attacks.
+  As long as it is not done in isolation, input validation is still a useful technique, since it may significantly reduce your attack surface, allow you to detect some attacks, and provide other security benefits that proper encoding does not address.
+- (Architecture and Design) When the set of acceptable objects, such as filenames or URLs, is limited or known, create a mapping from a set of fixed input values (such as numeric IDs) to the actual filenames or URLs, and reject all other inputs.
+- (Operation) Run the code in an environment that performs automatic taint propagation and prevents any command execution that uses tainted variables, such as Perl's -T switch.
+  This will force the program to perform validation steps that remove the taint, although you must be careful to correctly validate your inputs so that you do not accidentally mark dangerous inputs as untainted (see CWE-183 and CWE-184).
+- (Operation) Run the code in an environment that performs automatic taint propagation and prevents any command execution that uses tainted variables, such as Perl's -T switch.
+  This will force the program to perform validation steps that remove the taint, although you must be careful to correctly validate your inputs so that you do not accidentally mark dangerous inputs as untainted (see CWE-183 and CWE-184).
+- (Implementation) Ensure that error messages only contain minimal details that are useful to the intended audience and no one else.
+  The messages need to strike the balance between being too cryptic (which can confuse users) or being too detailed (which may reveal more than intended).
+  The messages should not reveal the methods that were used to determine the error.
+  Attackers can use detailed information to refine or optimize their original attack, thereby increasing their chances of success.
+  If errors must be captured in some detail, record them in log messages, but consider what could occur if the log messages can be viewed by attackers.
+  Highly sensitive information such as passwords should never be saved to log files.
+  Avoid inconsistent messaging that might accidentally tip off an attacker about internal state, such as whether a user account exists or not.
+  In the context of OS Command Injection, error information passed back to the user might reveal whether an OS command is being executed and possibly which command is being used.
+- (Operation) Use runtime policy enforcement to create an allowlist of allowable commands, then prevent use of any command that does not appear in the allowlist.
+  Technologies such as AppArmor are available to do this.
+- (Operation) Use an application firewall that can detect attacks against this weakness.
+  It can be beneficial in cases in which the code cannot be fixed (because it is controlled by a third party), as an emergency prevention measure while more comprehensive software assurance measures are applied, or to provide defense in depth [REF-1481].
+- (Architecture and Design Operation) Run your code using the lowest privileges that are required to accomplish the necessary tasks [REF-76].
+  If possible, create isolated accounts with limited privileges that are only used for a single task.
+  That way, a successful attack will not immediately give the attacker access to the rest of the software or its environment.
+  For example, database applications rarely need to run as the database administrator, especially in day-to-day operations.
+- (Operation Implementation) When using PHP, configure the application so that it does not use register_globals.
+  During implementation, develop the application so that it does not rely on this feature, but be wary of implementing a register_globals emulation that is subject to weaknesses such as CWE-95, CWE-621, and similar issues.
+
+== cwe:CWE-79 | Base | Improper Neutralization of Input During Web Page Generation
+link: https://cwe.mitre.org/data/definitions/79.html
+list: Top 25 (2025)
+also known as: Cross-site Scripting, XSS, HTML Injection, Reflected XSS / Non-Persistent XSS / Type 1 XSS, Stored XSS / Persistent XSS / Type 2 XSS, DOM-Based XSS / Type 0 XSS, CSS
+The product does not neutralize or incorrectly neutralizes user-controllable input before it is placed in output that is used as a web page that is served to other users.
+mitigations:
+- (Architecture and Design) Use a vetted library or framework that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid [REF-1482].
+  Examples of libraries and frameworks that make it easier to generate properly encoded output include Microsoft's Anti-XSS library, the OWASP ESAPI Encoding module, and Apache Wicket.
+- (Implementation Architecture and Design) Understand the context in which your data will be used and the encoding that will be expected.
+  This is especially important when transmitting data between different components, or when generating outputs that can contain multiple encodings at the same time, such as web pages or multi-part mail messages.
+  Study all expected communication protocols and data representations to determine the required encoding strategies.
+  For any data that will be output to another web page, especially any data that was received from external inputs, use the appropriate encoding on all non-alphanumeric characters.
+  Parts of the same output document may require different encodings, which will vary depending on whether the output is in the: HTML body Element attributes (such as src=XYZ) URIs JavaScript sections Cascading Style Sheets and style property etc.
+  Note that HTML Entity Encoding is only appropriate for the HTML body.
+  Consult the XSS Prevention Cheat Sheet [REF-724] for more details on the types of encoding and escaping that are needed.
+- (Architecture and Design Implementation) Understand all the potential areas where untrusted inputs can enter your software: parameters or arguments, cookies, anything read from the network, environment variables, reverse DNS lookups, query results, request headers, URL components, e-mail, files, filenames, databases, and any external systems that provide data to the application.
+  Remember that such inputs may be obtained indirectly through API calls.
+- (Architecture and Design) For any security checks that are performed on the client side, ensure that these checks are duplicated on the server side, in order to avoid CWE-602.
+  Attackers can bypass the client-side checks by modifying values after the checks have been performed, or by changing the client to remove the client-side checks entirely.
+  Then, these modified values would be submitted to the server.
+- (Architecture and Design) If available, use structured mechanisms that automatically enforce the separation between data and code.
+  These mechanisms may be able to provide the relevant quoting, encoding, and validation automatically, instead of relying on the developer to provide this capability at every point where output is generated.
+- (Implementation) Use and specify an output encoding that can be handled by the downstream component that is reading the output.
+  Common encodings include ISO-8859-1, UTF-7, and UTF-8.
+  When an encoding is not specified, a downstream component may choose a different encoding, either by assuming a default encoding or automatically inferring which encoding is being used, which can be erroneous.
+  When the encodings are inconsistent, the downstream component might treat some character or byte sequences as special, even if they are not special in the original encoding.
+  Attackers might then be able to exploit this discrepancy and conduct injection attacks; they even might be able to bypass protection mechanisms that assume the original encoding is also being used by the downstream component.
+  The problem of inconsistent output encodings often arises in web pages.
+  If an encoding is not specified in an HTTP header, web browsers often guess about which encoding is being used.
+  This can open up the browser to subtle XSS attacks.
+- (Implementation) With Struts, write all data from form beans with the bean's filter attribute set to true.
+- (Implementation) To help mitigate XSS attacks against the user's session cookie, set the session cookie to be HttpOnly.
+  In browsers that support the HttpOnly feature (such as more recent versions of Internet Explorer and Firefox), this attribute can prevent the user's session cookie from being accessible to malicious client-side scripts that use document.cookie.
+  This is not a complete solution, since HttpOnly is not supported by all browsers.
+  More importantly, XmlHttpRequest and other powerful browser technologies provide read access to HTTP headers, including the Set-Cookie header in which the HttpOnly flag is set.
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+  When dynamically constructing web pages, use stringent allowlists that limit the character set based on the expected value of the parameter in the request.
+  All input should be validated and cleansed, not just parameters that the user is supposed to specify, but all data in the request, including hidden fields, cookies, headers, the URL itself, and so forth.
+  A common mistake that leads to continuing XSS vulnerabilities is to validate only fields that are expected to be redisplayed by the site.
+  It is common to see data from the request that is reflected by the application server or the application that the development team did not anticipate.
+  Also, a field that is not currently reflected may be used by a future developer.
+  Therefore, validating ALL parts of the HTTP request is recommended.
+  Note that proper output encoding, escaping, and quoting is the most effective solution for preventing XSS, although input validation may provide some defense-in-depth.
+  This is because it effectively limits what will appear in output.
+  Input validation will not always prevent XSS, especially if you are required to support free-form text fields that could contain arbitrary characters.
+  For example, in a chat application, the heart emoticon (<3) would likely pass the validation step, since it is commonly used.
+  However, it cannot be directly inserted into the web page because it contains the < character, which would need to be escaped or otherwise handled.
+  In this case, stripping the < might reduce the risk of XSS, but it would produce incorrect behavior because the emoticon would not be recorded.
+  This might seem to be a minor inconvenience, but it would be more important in a mathematical forum that wants to represent inequalities.
+  Even if you make a mistake in your validation (such as forgetting one out of 100 input fields), appropriate encoding is still likely to protect you from injection-based attacks.
+  As long as it is not done in isolation, input validation is still a useful technique, since it may significantly reduce your attack surface, allow you to detect some attacks, and provide other security benefits that proper encoding does not address.
+  Ensure that you perform input validation at well-defined interfaces within the application.
+  This will help protect the application even if a component is reused or moved elsewhere.
+- (Architecture and Design) When the set of acceptable objects, such as filenames or URLs, is limited or known, create a mapping from a set of fixed input values (such as numeric IDs) to the actual filenames or URLs, and reject all other inputs.
+- (Operation) Use an application firewall that can detect attacks against this weakness.
+  It can be beneficial in cases in which the code cannot be fixed (because it is controlled by a third party), as an emergency prevention measure while more comprehensive software assurance measures are applied, or to provide defense in depth [REF-1481].
+- (Operation Implementation) When using PHP, configure the application so that it does not use register_globals.
+  During implementation, develop the application so that it does not rely on this feature, but be wary of implementing a register_globals emulation that is subject to weaknesses such as CWE-95, CWE-621, and similar issues.
+
+== cwe:CWE-89 | Base | Improper Neutralization of Special Elements used in an SQL Command
+link: https://cwe.mitre.org/data/definitions/89.html
+list: Top 25 (2025)
+also known as: SQL Injection, SQLi
+The product constructs all or part of an SQL command using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended SQL command when it is sent to a downstream component.
+Without sufficient removal or quoting of SQL syntax in user-controllable inputs, the generated SQL query can cause those inputs to be interpreted as SQL instead of ordinary user data.
+mitigations:
+- (Architecture and Design) Use a vetted library or framework that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid [REF-1482].
+  For example, consider using persistence layers such as Hibernate or Enterprise Java Beans, which can provide significant protection against SQL injection if used properly.
+- (Architecture and Design) If available, use structured mechanisms that automatically enforce the separation between data and code.
+  These mechanisms may be able to provide the relevant quoting, encoding, and validation automatically, instead of relying on the developer to provide this capability at every point where output is generated.
+  Process SQL queries using prepared statements, parameterized queries, or stored procedures.
+  These features should accept parameters or variables and support strong typing.
+  Do not dynamically construct and execute query strings within these features using exec or similar functionality, since this may re-introduce the possibility of SQL injection. [REF-867]
+- (Architecture and Design Operation) Run your code using the lowest privileges that are required to accomplish the necessary tasks [REF-76].
+  If possible, create isolated accounts with limited privileges that are only used for a single task.
+  That way, a successful attack will not immediately give the attacker access to the rest of the software or its environment.
+  For example, database applications rarely need to run as the database administrator, especially in day-to-day operations.
+  Specifically, follow the principle of least privilege when creating user accounts to a SQL database.
+  The database users should only have the minimum privileges necessary to use their account.
+  If the requirements of the system indicate that a user can read and modify their own data, then limit their privileges so they cannot read/write others' data.
+  Use the strictest permissions possible on all database objects, such as execute-only for stored procedures.
+- (Architecture and Design) For any security checks that are performed on the client side, ensure that these checks are duplicated on the server side, in order to avoid CWE-602.
+  Attackers can bypass the client-side checks by modifying values after the checks have been performed, or by changing the client to remove the client-side checks entirely.
+  Then, these modified values would be submitted to the server.
+- (Implementation) While it is risky to use dynamically-generated query strings, code, or commands that mix control and data together, sometimes it may be unavoidable.
+  Properly quote arguments and escape any special characters within those arguments.
+  The most conservative approach is to escape or filter all characters that do not pass an extremely strict allowlist (such as everything that is not alphanumeric or white space).
+  If some special characters are still needed, such as white space, wrap each argument in quotes after the escaping/filtering step.
+  Be careful of argument injection (CWE-88).
+  Instead of building a new implementation, such features may be available in the database or programming language.
+  For example, the Oracle DBMS_ASSERT package can check or enforce that parameters have certain properties that make them less vulnerable to SQL injection.
+  For MySQL, the mysql_real_escape_string() API function is available in both C and PHP.
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+  When constructing SQL query strings, use stringent allowlists that limit the character set based on the expected value of the parameter in the request.
+  This will indirectly limit the scope of an attack, but this technique is less important than proper output encoding and escaping.
+  Note that proper output encoding, escaping, and quoting is the most effective solution for preventing SQL injection, although input validation may provide some defense-in-depth.
+  This is because it effectively limits what will appear in output.
+  Input validation will not always prevent SQL injection, especially if you are required to support free-form text fields that could contain arbitrary characters.
+  For example, the name O'Reilly would likely pass the validation step, since it is a common last name in the English language.
+  However, it cannot be directly inserted into the database because it contains the ' apostrophe character, which would need to be escaped or otherwise handled.
+  In this case, stripping the apostrophe might reduce the risk of SQL injection, but it would produce incorrect behavior because the wrong name would be recorded.
+  When feasible, it may be safest to disallow meta-characters entirely, instead of escaping them.
+  This will provide some defense in depth.
+  After the data is entered into the database, later processes may neglect to escape meta-characters before use, and you may not have control over those processes.
+- (Architecture and Design) When the set of acceptable objects, such as filenames or URLs, is limited or known, create a mapping from a set of fixed input values (such as numeric IDs) to the actual filenames or URLs, and reject all other inputs.
+- (Implementation) Ensure that error messages only contain minimal details that are useful to the intended audience and no one else.
+  The messages need to strike the balance between being too cryptic (which can confuse users) or being too detailed (which may reveal more than intended).
+  The messages should not reveal the methods that were used to determine the error.
+  Attackers can use detailed information to refine or optimize their original attack, thereby increasing their chances of success.
+  If errors must be captured in some detail, record them in log messages, but consider what could occur if the log messages can be viewed by attackers.
+  Highly sensitive information such as passwords should never be saved to log files.
+  Avoid inconsistent messaging that might accidentally tip off an attacker about internal state, such as whether a user account exists or not.
+  In the context of SQL Injection, error messages revealing the structure of a SQL query can help attackers tailor successful attack strings.
+- (Operation) Use an application firewall that can detect attacks against this weakness.
+  It can be beneficial in cases in which the code cannot be fixed (because it is controlled by a third party), as an emergency prevention measure while more comprehensive software assurance measures are applied, or to provide defense in depth [REF-1481.
+- (Operation Implementation) When using PHP, configure the application so that it does not use register_globals.
+  During implementation, develop the application so that it does not rely on this feature, but be wary of implementing a register_globals emulation that is subject to weaknesses such as CWE-95, CWE-621, and similar issues.
+
+== cwe:CWE-94 | Base | Improper Control of Generation of Code
+link: https://cwe.mitre.org/data/definitions/94.html
+list: Top 25 (2025)
+also known as: Code Injection
+The product constructs all or part of a code segment using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the syntax or behavior of the intended code segment.
+mitigations:
+- (Architecture and Design) Refactor your program so that you do not have to dynamically generate code.
+- (Architecture and Design) Run your code in a jail or similar sandbox environment that enforces strict boundaries between the process and the operating system.
+  This may effectively restrict which code can be executed by your product.
+  Examples include the Unix chroot jail and AppArmor.
+  In general, managed code may provide some protection.
+  This may not be a feasible solution, and it only limits the impact to the operating system; the rest of your application may still be subject to compromise.
+  Be careful to avoid CWE-243 and other weaknesses related to jails.
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+  To reduce the likelihood of code injection, use stringent allowlists that limit which constructs are allowed.
+  If you are dynamically constructing code that invokes a function, then verifying that the input is alphanumeric might be insufficient.
+  An attacker might still be able to reference a dangerous function that you did not intend to allow, such as system(), exec(), or exit().
+- (Testing) Use dynamic tools and techniques that interact with the product using large test suites with many diverse inputs, such as fuzz testing (fuzzing), robustness testing, and fault injection.
+  The product's operation may slow down, but it should not become unstable, crash, or generate incorrect results.
+- (Operation) Run the code in an environment that performs automatic taint propagation and prevents any command execution that uses tainted variables, such as Perl's -T switch.
+  This will force the program to perform validation steps that remove the taint, although you must be careful to correctly validate your inputs so that you do not accidentally mark dangerous inputs as untainted (see CWE-183 and CWE-184).
+- (Operation) Run the code in an environment that performs automatic taint propagation and prevents any command execution that uses tainted variables, such as Perl's -T switch.
+  This will force the program to perform validation steps that remove the taint, although you must be careful to correctly validate your inputs so that you do not accidentally mark dangerous inputs as untainted (see CWE-183 and CWE-184).
+- (Implementation) For Python programs, it is frequently encouraged to use the ast.literal_eval() function instead of eval, since it is intentionally designed to avoid executing code.
+  However, an adversary could still cause excessive memory or stack consumption via deeply nested structures [REF-1372], so the python documentation discourages use of ast.literal_eval() on untrusted data [REF-1373].
+
+== cwe:CWE-120 | Base | Buffer Copy without Checking Size of Input
+link: https://cwe.mitre.org/data/definitions/120.html
+list: Top 25 (2025)
+also known as: Classic Buffer Overflow, Unbounded Transfer
+The product copies an input buffer to an output buffer without verifying that the size of the input buffer is less than the size of the output buffer.
+mitigations:
+- (Requirements) Use a language that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid.
+  For example, many languages that perform their own memory management, such as Java and Perl, are not subject to buffer overflows.
+  Other languages, such as Ada and C#, typically provide overflow protection, but the protection can be disabled by the programmer.
+  Be wary that a language's interface to native code may still be subject to overflows, even if the language itself is theoretically safe.
+- (Architecture and Design) Use a vetted library or framework that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid.
+  Examples include the Safe C String Library (SafeStr) by Messier and Viega [REF-57], and the Strsafe.h library from Microsoft [REF-56].
+  These libraries provide safer versions of overflow-prone string-handling functions.
+- (Operation Build and Compilation) Use automatic buffer overflow detection mechanisms that are offered by certain compilers or compiler extensions.
+  Examples include: the Microsoft Visual Studio /GS flag, Fedora/Red Hat FORTIFY_SOURCE GCC flag, StackGuard, and ProPolice, which provide various mechanisms including canary-based detection and range/index checking.
+  D3-SFCV (Stack Frame Canary Validation) from D3FEND [REF-1334] discusses canary-based detection in detail.
+- (Implementation) Consider adhering to the following rules when allocating and managing an application's memory: Double check that your buffer is as large as you specify.
+  When using functions that accept a number of bytes to copy, such as strncpy(), be aware that if the destination buffer size is equal to the source buffer size, it may not NULL-terminate the string.
+  Check buffer boundaries if accessing the buffer in a loop and make sure there is no danger of writing past the allocated space.
+  If necessary, truncate all input strings to a reasonable length before passing them to the copy and concatenation functions.
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+- (Architecture and Design) For any security checks that are performed on the client side, ensure that these checks are duplicated on the server side, in order to avoid CWE-602.
+  Attackers can bypass the client-side checks by modifying values after the checks have been performed, or by changing the client to remove the client-side checks entirely.
+  Then, these modified values would be submitted to the server.
+- (Operation Build and Compilation) Run or compile the software using features or extensions that randomly arrange the positions of a program's executable and libraries in memory.
+  Because this makes the addresses unpredictable, it can prevent an attacker from reliably jumping to exploitable code.
+  Examples include Address Space Layout Randomization (ASLR) [REF-58] [REF-60] and Position-Independent Executables (PIE) [REF-64].
+  Imported modules may be similarly realigned if their default memory addresses conflict with other modules, in a process known as rebasing (for Windows) and prelinking (for Linux) [REF-1332] using randomly generated addresses.
+  ASLR for libraries cannot be used in conjunction with prelink since it would require relocating the libraries at run-time, defeating the whole purpose of prelinking.
+  For more information on these techniques see D3-SAOR (Segment Address Offset Randomization) from D3FEND [REF-1335].
+- (Operation) Use a CPU and operating system that offers Data Execution Protection (using hardware NX or XD bits) or the equivalent techniques that simulate this feature in software, such as PaX [REF-60] [REF-61].
+  These techniques ensure that any instruction executed is exclusively at a memory address that is part of the code segment.
+  For more information on these techniques see D3-PSEP (Process Segment Execution Prevention) from D3FEND [REF-1336].
+- (Build and Compilation Operation) Most mitigating technologies at the compiler or OS level to date address only a subset of buffer overflow problems and rarely provide complete protection against even that subset.
+  It is good practice to implement strategies to increase the workload of an attacker, such as leaving the attacker to guess an unknown value that changes every program execution.
+- (Implementation) Replace unbounded copy functions with analogous functions that support length arguments, such as strcpy with strncpy.
+  Create these if they are not available.
+- (Architecture and Design) When the set of acceptable objects, such as filenames or URLs, is limited or known, create a mapping from a set of fixed input values (such as numeric IDs) to the actual filenames or URLs, and reject all other inputs.
+- (Architecture and Design Operation) Run your code using the lowest privileges that are required to accomplish the necessary tasks [REF-76].
+  If possible, create isolated accounts with limited privileges that are only used for a single task.
+  That way, a successful attack will not immediately give the attacker access to the rest of the software or its environment.
+  For example, database applications rarely need to run as the database administrator, especially in day-to-day operations.
+- (Architecture and Design Operation) Run the code in a jail or similar sandbox environment that enforces strict boundaries between the process and the operating system.
+  This may effectively restrict which files can be accessed in a particular directory or which commands can be executed by the software.
+  OS-level examples include the Unix chroot jail, AppArmor, and SELinux.
+  In general, managed code may provide some protection.
+  For example, java.io.FilePermission in the Java SecurityManager allows the software to specify restrictions on file operations.
+  This may not be a feasible solution, and it only limits the impact to the operating system; the rest of the application may still be subject to compromise.
+  Be careful to avoid CWE-243 and other weaknesses related to jails.
+
+== cwe:CWE-121 | Variant | Stack-based Buffer Overflow
+link: https://cwe.mitre.org/data/definitions/121.html
+list: Top 25 (2025)
+also known as: Stack Overflow, Stack Buffer Overflow
+The product writes past the end of a buffer that was allocated on the stack.
+mitigations:
+- (Operation Build and Compilation) Use automatic buffer overflow detection mechanisms that are offered by certain compilers or compiler extensions.
+  Examples include: the Microsoft Visual Studio /GS flag, Fedora/Red Hat FORTIFY_SOURCE GCC flag, StackGuard, and ProPolice, which provide various mechanisms including canary-based detection and range/index checking.
+  D3-SFCV (Stack Frame Canary Validation) from D3FEND [REF-1334] discusses canary-based detection in detail.
+- (Architecture and Design) Use an abstraction library to abstract away risky APIs.
+  Not a complete solution.
+- (Implementation) Implement and perform bounds checking on input.
+- (Implementation) Do not use dangerous functions such as gets.
+  Use safer, equivalent functions which check for boundary errors.
+- (Operation Build and Compilation) Run or compile the software using features or extensions that randomly arrange the positions of a program's executable and libraries in memory.
+  Because this makes the addresses unpredictable, it can prevent an attacker from reliably jumping to exploitable code.
+  Examples include Address Space Layout Randomization (ASLR) [REF-58] [REF-60] and Position-Independent Executables (PIE) [REF-64].
+  Imported modules may be similarly realigned if their default memory addresses conflict with other modules, in a process known as rebasing (for Windows) and prelinking (for Linux) [REF-1332] using randomly generated addresses.
+  ASLR for libraries cannot be used in conjunction with prelink since it would require relocating the libraries at run-time, defeating the whole purpose of prelinking.
+  For more information on these techniques see D3-SAOR (Segment Address Offset Randomization) from D3FEND [REF-1335].
+
+== cwe:CWE-122 | Variant | Heap-based Buffer Overflow
+link: https://cwe.mitre.org/data/definitions/122.html
+list: Top 25 (2025)
+also known as: Heap Overflow, Heap Buffer Overflow
+The product writes past the end of a buffer that was allocated on the heap.
+mitigations:
+- Pre-design: Use a language or compiler that performs automatic bounds checking.
+- (Architecture and Design) Use an abstraction library to abstract away risky APIs.
+  Not a complete solution.
+- (Operation Build and Compilation) Use automatic buffer overflow detection mechanisms that are offered by certain compilers or compiler extensions.
+  Examples include: the Microsoft Visual Studio /GS flag, Fedora/Red Hat FORTIFY_SOURCE GCC flag, StackGuard, and ProPolice, which provide various mechanisms including canary-based detection and range/index checking.
+  D3-SFCV (Stack Frame Canary Validation) from D3FEND [REF-1334] discusses canary-based detection in detail.
+- (Operation Build and Compilation) Run or compile the software using features or extensions that randomly arrange the positions of a program's executable and libraries in memory.
+  Because this makes the addresses unpredictable, it can prevent an attacker from reliably jumping to exploitable code.
+  Examples include Address Space Layout Randomization (ASLR) [REF-58] [REF-60] and Position-Independent Executables (PIE) [REF-64].
+  Imported modules may be similarly realigned if their default memory addresses conflict with other modules, in a process known as rebasing (for Windows) and prelinking (for Linux) [REF-1332] using randomly generated addresses.
+  ASLR for libraries cannot be used in conjunction with prelink since it would require relocating the libraries at run-time, defeating the whole purpose of prelinking.
+  For more information on these techniques see D3-SAOR (Segment Address Offset Randomization) from D3FEND [REF-1335].
+- (Implementation) Implement and perform bounds checking on input.
+- (Implementation) Do not use dangerous functions such as gets.
+  Look for their safe equivalent, which checks for the boundary.
+- (Operation) Use OS-level preventative functionality.
+  This is not a complete solution, but it provides some defense in depth.
+
+== cwe:CWE-125 | Base | Out-of-bounds Read
+link: https://cwe.mitre.org/data/definitions/125.html
+list: Top 25 (2025)
+also known as: OOB read
+The product reads data past the end, or before the beginning, of the intended buffer.
+mitigations:
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+  To reduce the likelihood of introducing an out-of-bounds read, ensure that you validate and ensure correct calculations for any length argument, buffer size calculation, or offset.
+  Be especially careful of relying on a sentinel (i.e. special character such as NUL) in untrusted inputs.
+- (Architecture and Design) Use a language that provides appropriate memory abstractions.
+
+== cwe:CWE-200 | Class | Exposure of Sensitive Information to an Unauthorized Actor
+link: https://cwe.mitre.org/data/definitions/200.html
+list: Top 25 (2025)
+also known as: Information Disclosure, Information Leak
+The product exposes sensitive information to an actor that is not explicitly authorized to have access to that information.
+mitigations:
+- (Architecture and Design) Compartmentalize the system to have safe areas where trust boundaries can be unambiguously drawn.
+  Do not allow sensitive data to go outside of the trust boundary and always be careful when interfacing with a compartment outside of the safe area.
+  Ensure that appropriate compartmentalization is built into the system design, and the compartmentalization allows for and reinforces privilege separation functionality.
+  Architects and designers should rely on the principle of least privilege to decide the appropriate time to use privileges and the time to drop privileges.
+
+== cwe:CWE-284 | Pillar | Improper Access Control
+link: https://cwe.mitre.org/data/definitions/284.html
+list: Top 25 (2025)
+also known as: Authorization
+The product does not restrict or incorrectly restricts access to a resource from an unauthorized actor.
+mitigations:
+- (Architecture and Design Operation) Very carefully manage the setting, management, and handling of privileges.
+  Explicitly manage trust zones in the software.
+- (Architecture and Design) Compartmentalize the system to have safe areas where trust boundaries can be unambiguously drawn.
+  Do not allow sensitive data to go outside of the trust boundary and always be careful when interfacing with a compartment outside of the safe area.
+  Ensure that appropriate compartmentalization is built into the system design, and the compartmentalization allows for and reinforces privilege separation functionality.
+  Architects and designers should rely on the principle of least privilege to decide the appropriate time to use privileges and the time to drop privileges.
+
+== cwe:CWE-306 | Base | Missing Authentication for Critical Functionality
+link: https://cwe.mitre.org/data/definitions/306.html
+list: Top 25 (2025)
+The product does not perform any authentication for functionality that requires a provable user identity or consumes a significant amount of resources.
+mitigations:
+- (Architecture and Design) Divide the software into anonymous, normal, privileged, and administrative areas.
+  Identify which of these areas require a proven user identity, and use a centralized authentication capability.
+  Identify all potential communication channels, or other means of interaction with the software, to ensure that all channels are appropriately protected, including those channels that are assumed to be accessible only by authorized parties.
+  Developers sometimes perform authentication at the primary channel, but open up a secondary channel that is assumed to be private.
+  For example, a login mechanism may be listening on one network port, but after successful authentication, it may open up a second port where it waits for the connection, but avoids authentication because it assumes that only the authenticated party will connect to the port.
+  In general, if the software or protocol allows a single session or user state to persist across multiple connections or channels, authentication and appropriate credential management need to be used throughout.
+- (Architecture and Design) For any security checks that are performed on the client side, ensure that these checks are duplicated on the server side, in order to avoid CWE-602.
+  Attackers can bypass the client-side checks by modifying values after the checks have been performed, or by changing the client to remove the client-side checks entirely.
+  Then, these modified values would be submitted to the server.
+- (Architecture and Design) Where possible, avoid implementing custom, grow-your-own authentication routines and consider using authentication capabilities as provided by the surrounding framework, operating system, or environment.
+  These capabilities may avoid common weaknesses that are unique to authentication; support automatic auditing and tracking; and make it easier to provide a clear separation between authentication tasks and authorization tasks.
+  In environments such as the World Wide Web, the line between authentication and authorization is sometimes blurred.
+  If custom authentication routines are required instead of those provided by the server, then these routines must be applied to every single page, since these pages could be requested directly.
+- (Architecture and Design) Use a vetted library or framework that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid.
+  For example, consider using libraries with authentication capabilities such as OpenSSL or the ESAPI Authenticator [REF-45].
+- (Implementation System Configuration Operation) When storing data in the cloud (e.g., S3 buckets, Azure blobs, Google Cloud Storage, etc.), use the provider's controls to require strong authentication for users who should be allowed to access the data [REF-1297] [REF-1298] [REF-1302].
+
+== cwe:CWE-352 | Compound | Cross-Site Request Forgery
+link: https://cwe.mitre.org/data/definitions/352.html
+list: Top 25 (2025)
+also known as: Session Riding, Cross Site Reference Forgery, XSRF, CSRF
+The web application does not, or cannot, sufficiently verify whether a request was intentionally provided by the user who sent the request, which could have originated from an unauthorized actor.
+mitigations:
+- (Architecture and Design) Use a vetted library or framework that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid [REF-1482].
+  For example, use anti-CSRF packages such as the OWASP CSRFGuard. [REF-330] Another example is the ESAPI Session Management control, which includes a component for CSRF. [REF-45]
+- (Implementation) Ensure that the application is free of cross-site scripting issues (CWE-79), because most CSRF defenses can be bypassed using attacker-controlled script.
+- (Architecture and Design) Generate a unique nonce for each form, place the nonce into the form, and verify the nonce upon receipt of the form.
+  Be sure that the nonce is not predictable (CWE-330). [REF-332]
+- (Architecture and Design) Identify especially dangerous operations.
+  When the user performs a dangerous operation, send a separate confirmation request to ensure that the user intended to perform that operation.
+- (Architecture and Design) Use the double-submitted cookie method as described by Felten and Zeller: When a user visits a site, the site should generate a pseudorandom value and set it as a cookie on the user's machine.
+  The site should require every form submission to include this value as a form value and also as a cookie value.
+  When a POST request is sent to the site, the request should only be considered valid if the form value and the cookie value are the same.
+  Because of the same-origin policy, an attacker cannot read or modify the value stored in the cookie.
+  To successfully submit a form on behalf of the user, the attacker would have to correctly guess the pseudorandom value.
+  If the pseudorandom value is cryptographically strong, this will be prohibitively difficult.
+  This technique requires Javascript, so it may not work for browsers that have Javascript disabled. [REF-331]
+- (Architecture and Design) Do not use the GET method for any request that triggers a state change.
+- (Implementation) Check the HTTP Referer header to see if the request originated from an expected page.
+  This could break legitimate functionality, because users or proxies may have disabled sending the Referer for privacy reasons.
+
+== cwe:CWE-416 | Variant | Use After Free
+link: https://cwe.mitre.org/data/definitions/416.html
+list: Top 25 (2025)
+also known as: Dangling pointer, UAF, Use-After-Free
+The product reuses or references memory after it has been freed.
+At some point afterward, the memory may be allocated again and saved in another pointer, while the original pointer references a location somewhere within the new allocation.
+Any operations using the original pointer are no longer valid because the memory belongs to the code that operates on the new pointer.
+mitigations:
+- (Architecture and Design) Choose a language that provides automatic memory management.
+- (Implementation) When freeing pointers, be sure to set them to NULL once they are freed.
+  However, the utilization of multiple or complex data structures may lower the usefulness of this strategy.
+
+== cwe:CWE-434 | Base | Unrestricted Upload of File with Dangerous Type
+link: https://cwe.mitre.org/data/definitions/434.html
+list: Top 25 (2025)
+also known as: Unrestricted File Upload
+The product allows the upload or transfer of dangerous file types that are automatically processed within its environment.
+mitigations:
+- (Architecture and Design) Generate a new, unique filename for an uploaded file instead of using the user-supplied filename, so that no external input is used at all.[REF-422] [REF-423]
+- (Architecture and Design) When the set of acceptable objects, such as filenames or URLs, is limited or known, create a mapping from a set of fixed input values (such as numeric IDs) to the actual filenames or URLs, and reject all other inputs.
+- (Architecture and Design) Consider storing the uploaded files outside of the web document root entirely.
+  Then, use other mechanisms to deliver the files dynamically. [REF-423]
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+  For example, limiting filenames to alphanumeric characters can help to restrict the introduction of unintended file extensions.
+- (Architecture and Design) Define a very limited set of allowable extensions and only generate filenames that end in these extensions.
+  Consider the possibility of XSS (CWE-79) before allowing .html or .htm file types.
+- (Implementation) Ensure that only one extension is used in the filename.
+  Some web servers, including some versions of Apache, may process files based on inner extensions so that filename.php.gif is fed to the PHP interpreter.[REF-422] [REF-423]
+- (Implementation) When running on a web server that supports case-insensitive filenames, perform case-insensitive evaluations of the extensions that are provided.
+- (Architecture and Design) For any security checks that are performed on the client side, ensure that these checks are duplicated on the server side, in order to avoid CWE-602.
+  Attackers can bypass the client-side checks by modifying values after the checks have been performed, or by changing the client to remove the client-side checks entirely.
+  Then, these modified values would be submitted to the server.
+- (Implementation) Do not rely exclusively on sanity checks of file contents to ensure that the file is of the expected type and size.
+  It may be possible for an attacker to hide code in some file segments that will still be executed by the server.
+  For example, GIF images may contain a free-form comments field.
+- (Implementation) Do not rely exclusively on the MIME content type or filename attribute when determining how to render a file.
+  Validating the MIME content type and ensuring that it matches the extension is only a partial solution.
+- (Architecture and Design Operation) Run your code using the lowest privileges that are required to accomplish the necessary tasks [REF-76].
+  If possible, create isolated accounts with limited privileges that are only used for a single task.
+  That way, a successful attack will not immediately give the attacker access to the rest of the software or its environment.
+  For example, database applications rarely need to run as the database administrator, especially in day-to-day operations.
+- (Architecture and Design Operation) Run the code in a jail or similar sandbox environment that enforces strict boundaries between the process and the operating system.
+  This may effectively restrict which files can be accessed in a particular directory or which commands can be executed by the software.
+  OS-level examples include the Unix chroot jail, AppArmor, and SELinux.
+  In general, managed code may provide some protection.
+  For example, java.io.FilePermission in the Java SecurityManager allows the software to specify restrictions on file operations.
+  This may not be a feasible solution, and it only limits the impact to the operating system; the rest of the application may still be subject to compromise.
+  Be careful to avoid CWE-243 and other weaknesses related to jails.
+
+== cwe:CWE-476 | Base | NULL Pointer Dereference
+link: https://cwe.mitre.org/data/definitions/476.html
+list: Top 25 (2025)
+also known as: NPD, null deref, NPE, nil pointer dereference
+The product dereferences a pointer that it expects to be valid but is NULL.
+mitigations:
+- (Implementation) For any pointers that could have been modified or provided from a function that can return NULL, check the pointer for NULL before use.
+  When working with a multithreaded or otherwise asynchronous environment, ensure that proper locking APIs are used to lock before the check, and unlock when it has finished [REF-1484].
+- (Requirements) Select a programming language that is not susceptible to these issues.
+- (Implementation) Check the results of all functions that return a value and verify that the value is non-null before acting upon it.
+- (Architecture and Design) Identify all variables and data stores that receive information from external sources, and apply input validation to make sure that they are only initialized to expected values.
+- (Implementation) Explicitly initialize all variables and other data stores, either during declaration or just before the first usage.
+
+== cwe:CWE-502 | Base | Deserialization of Untrusted Data
+link: https://cwe.mitre.org/data/definitions/502.html
+list: Top 25 (2025)
+also known as: Marshaling/Marshalling, Unmarshaling/Unmarshalling, Pickling, Unpickling, PHP Object Injection
+The product deserializes untrusted data without sufficiently ensuring that the resulting data will be valid.
+mitigations:
+- (Architecture and Design Implementation) If available, use the signing/sealing features of the programming language to assure that deserialized data has not been tainted.
+  For example, a hash-based message authentication code (HMAC) could be used to ensure that data has not been modified.
+- (Implementation) When deserializing data, populate a new object rather than just deserializing.
+  The result is that the data flows through safe input validation and that the functions are safe.
+- (Implementation) Explicitly define a final object() to prevent deserialization.
+- (Architecture and Design Implementation) Make fields transient to protect them from deserialization.
+  An attempt to serialize and then deserialize a class containing transient fields will result in NULLs where the transient data should be.
+  This is an excellent way to prevent time, environment-based, or sensitive variables from being carried over and used improperly.
+- (Implementation) Avoid having unnecessary types or gadgets (a sequence of instances and method invocations that can self-execute during the deserialization process, often found in libraries) available that can be leveraged for malicious ends.
+  This limits the potential for unintended or unauthorized types and gadgets to be leveraged by the attacker.
+  Add only acceptable classes to an allowlist.
+  Note: new gadgets are constantly being discovered, so this alone is not a sufficient mitigation.
+- (Architecture and Design Implementation) Employ cryptography of the data or code for protection.
+  However, it's important to note that it would still be client-side security.
+  This is risky because if the client is compromised then the security implemented on the client (the cryptography) can be bypassed.
+- (Operation) Use an application firewall that can detect attacks against this weakness.
+  It can be beneficial in cases in which the code cannot be fixed (because it is controlled by a third party), as an emergency prevention measure while more comprehensive software assurance measures are applied, or to provide defense in depth [REF-1481].
+
+== cwe:CWE-639 | Base | Authorization Bypass Through User-Controlled Key
+link: https://cwe.mitre.org/data/definitions/639.html
+list: Top 25 (2025)
+also known as: Insecure Direct Object Reference / IDOR, Broken Object Level Authorization / BOLA, Horizontal Authorization
+The system's authorization functionality does not prevent one user from gaining access to another user's data or record by modifying the key value identifying the data.
+It is likely that an attacker would have to be an authenticated user in the system.
+However, the authorization process would not properly check the data access operation to ensure that the authenticated user performing the operation has sufficient entitlements to perform the requested data access, hence bypassing any other authorization checks present in the system.
+For example, attackers can look at places where user specific data is retrieved (e.g. search screens) and determine whether the key for the item being looked up is controllable externally.
+The key may be a hidden field in the HTML form field, might be passed as a URL parameter or as an unencrypted cookie variable, then in each of these cases it will be possible to tamper with the key value.
+mitigations:
+- (Architecture and Design) For each and every data access, ensure that the user has sufficient privilege to access the record that is being requested.
+- (Architecture and Design Implementation) Make sure that the key that is used in the lookup of a specific user's record is not controllable externally by the user or that any tampering can be detected.
+- (Architecture and Design) Use encryption in order to make it more difficult to guess other legitimate values of the key or associate a digital signature with the key so that the server can verify that there has been no tampering.
+
+== cwe:CWE-770 | Base | Allocation of Resources Without Limits or Throttling
+link: https://cwe.mitre.org/data/definitions/770.html
+list: Top 25 (2025)
+The product allocates a reusable resource or group of resources on behalf of an actor without imposing any intended restrictions on the size or number of resources that can be allocated.
+mitigations:
+- (Requirements) Clearly specify the minimum and maximum expectations for capabilities, and dictate which behaviors are acceptable when resource allocation reaches limits.
+- (Architecture and Design) Limit the amount of resources that are accessible to unprivileged users.
+  Set per-user limits for resources.
+  Allow the system administrator to define these limits.
+  Be careful to avoid CWE-410.
+- (Architecture and Design) Design throttling mechanisms into the system architecture.
+  The best protection is to limit the amount of resources that an unauthorized user can cause to be expended.
+  A strong authentication and access control model will help prevent such attacks from occurring in the first place, and it will help the administrator to identify who is committing the abuse.
+  The login application should be protected against DoS attacks as much as possible.
+  Limiting the database access, perhaps by caching result sets, can help minimize the resources expended.
+  To further limit the potential for a DoS attack, consider tracking the rate of requests received from users and blocking requests that exceed a defined rate threshold.
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+- (Architecture and Design) For any security checks that are performed on the client side, ensure that these checks are duplicated on the server side, in order to avoid CWE-602.
+  Attackers can bypass the client-side checks by modifying values after the checks have been performed, or by changing the client to remove the client-side checks entirely.
+  Then, these modified values would be submitted to the server.
+- (Architecture and Design) Mitigation of resource exhaustion attacks requires that the target system either: recognizes the attack and denies that user further access for a given amount of time, typically by using increasing time delays uniformly throttles all requests in order to make it more difficult to consume resources more quickly than they can again be freed.
+  The first of these solutions is an issue in itself though, since it may allow attackers to prevent the use of the system by a particular valid user.
+  If the attacker impersonates the valid user, they may be able to prevent the user from accessing the server in question.
+  The second solution can be difficult to effectively institute -- and even when properly done, it does not provide a full solution.
+  It simply requires more resources on the part of the attacker.
+- (Architecture and Design) Ensure that protocols have specific limits of scale placed on them.
+- (Architecture and Design Implementation) If the program must fail, ensure that it fails gracefully (fails closed).
+  There may be a temptation to simply let the program fail poorly in cases such as low memory conditions, but an attacker may be able to assert control before the software has fully exited.
+  Alternately, an uncontrolled failure could cause cascading problems with other downstream components; for example, the program could send a signal to a downstream process so the process immediately knows that a problem has occurred and has a better chance of recovery.
+  Ensure that all failures in resource allocation place the system into a safe posture.
+- (Operation Architecture and Design) Use quotas or other resource-limiting settings provided by the operating system or environment.
+  For example, when managing system resources in POSIX, setrlimit() can be used to set limits for certain types of resources, and getrlimit() can determine how many resources are available.
+  However, these functions are not available on all operating systems.
+  When the current levels get close to the maximum that is defined for the application (see CWE-770), then limit the allocation of further resources to privileged users; alternately, begin releasing resources for less-privileged users.
+  While this mitigation may protect the system from attack, it will not necessarily stop attackers from adversely impacting other users.
+  Ensure that the application performs the appropriate error checks and error handling in case resources become unavailable (CWE-703).
+
+== cwe:CWE-787 | Base | Out-of-bounds Write
+link: https://cwe.mitre.org/data/definitions/787.html
+list: Top 25 (2025)
+also known as: Memory Corruption
+The product writes data past the end, or before the beginning, of the intended buffer.
+mitigations:
+- (Requirements) Use a language that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid.
+  For example, many languages that perform their own memory management, such as Java and Perl, are not subject to buffer overflows.
+  Other languages, such as Ada and C#, typically provide overflow protection, but the protection can be disabled by the programmer.
+  Be wary that a language's interface to native code may still be subject to overflows, even if the language itself is theoretically safe.
+- (Architecture and Design) Use a vetted library or framework that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid.
+  Examples include the Safe C String Library (SafeStr) by Messier and Viega [REF-57], and the Strsafe.h library from Microsoft [REF-56].
+  These libraries provide safer versions of overflow-prone string-handling functions.
+- (Operation Build and Compilation) Use automatic buffer overflow detection mechanisms that are offered by certain compilers or compiler extensions.
+  Examples include: the Microsoft Visual Studio /GS flag, Fedora/Red Hat FORTIFY_SOURCE GCC flag, StackGuard, and ProPolice, which provide various mechanisms including canary-based detection and range/index checking.
+  D3-SFCV (Stack Frame Canary Validation) from D3FEND [REF-1334] discusses canary-based detection in detail.
+- (Implementation) Consider adhering to the following rules when allocating and managing an application's memory: Double check that the buffer is as large as specified.
+  When using functions that accept a number of bytes to copy, such as strncpy(), be aware that if the destination buffer size is equal to the source buffer size, it may not NULL-terminate the string.
+  Check buffer boundaries if accessing the buffer in a loop and make sure there is no danger of writing past the allocated space.
+  If necessary, truncate all input strings to a reasonable length before passing them to the copy and concatenation functions.
+- (Operation Build and Compilation) Run or compile the software using features or extensions that randomly arrange the positions of a program's executable and libraries in memory.
+  Because this makes the addresses unpredictable, it can prevent an attacker from reliably jumping to exploitable code.
+  Examples include Address Space Layout Randomization (ASLR) [REF-58] [REF-60] and Position-Independent Executables (PIE) [REF-64].
+  Imported modules may be similarly realigned if their default memory addresses conflict with other modules, in a process known as rebasing (for Windows) and prelinking (for Linux) [REF-1332] using randomly generated addresses.
+  ASLR for libraries cannot be used in conjunction with prelink since it would require relocating the libraries at run-time, defeating the whole purpose of prelinking.
+  For more information on these techniques see D3-SAOR (Segment Address Offset Randomization) from D3FEND [REF-1335].
+- (Operation) Use a CPU and operating system that offers Data Execution Protection (using hardware NX or XD bits) or the equivalent techniques that simulate this feature in software, such as PaX [REF-60] [REF-61].
+  These techniques ensure that any instruction executed is exclusively at a memory address that is part of the code segment.
+  For more information on these techniques see D3-PSEP (Process Segment Execution Prevention) from D3FEND [REF-1336].
+- (Implementation) Replace unbounded copy functions with analogous functions that support length arguments, such as strcpy with strncpy.
+  Create these if they are not available.
+
+== cwe:CWE-862 | Class | Missing Authorization
+link: https://cwe.mitre.org/data/definitions/862.html
+list: Top 25 (2025)
+also known as: AuthZ
+The product does not perform an authorization check when an actor attempts to access a resource or perform an action.
+mitigations:
+- (Architecture and Design) Divide the product into anonymous, normal, privileged, and administrative areas.
+  Reduce the attack surface by carefully mapping roles with data and functionality.
+  Use role-based access control (RBAC) [REF-229] to enforce the roles at the appropriate boundaries.
+  Note that this approach may not protect against horizontal authorization, i.e., it will not protect a user from attacking others with the same role.
+- (Architecture and Design) Ensure that access control checks are performed related to the business logic.
+  These checks may be different than the access control checks that are applied to more generic resources such as files, connections, processes, memory, and database records.
+  For example, a database may restrict access for medical records to a specific database user, but each record might only be intended to be accessible to the patient and the patient's doctor [REF-7].
+- (Architecture and Design) Use a vetted library or framework that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid.
+  For example, consider using authorization frameworks such as the JAAS Authorization Framework [REF-233] and the OWASP ESAPI Access Control feature [REF-45].
+- (Architecture and Design) For web applications, make sure that the access control mechanism is enforced correctly at the server side on every page.
+  Users should not be able to access any unauthorized functionality or information by simply requesting direct access to that page.
+  One way to do this is to ensure that all pages containing sensitive information are not cached, and that all such pages restrict access to requests that are accompanied by an active and authenticated session token associated with a user who has the required permissions to access that page.
+- (System Configuration Installation) Use the access control capabilities of your operating system and server environment and define your access control lists accordingly.
+  Use a default deny policy when defining these ACLs.
+
+== cwe:CWE-863 | Class | Incorrect Authorization
+link: https://cwe.mitre.org/data/definitions/863.html
+list: Top 25 (2025)
+also known as: AuthZ
+The product performs an authorization check when an actor attempts to access a resource or perform an action, but it does not correctly perform the check.
+mitigations:
+- (Architecture and Design) Divide the product into anonymous, normal, privileged, and administrative areas.
+  Reduce the attack surface by carefully mapping roles with data and functionality.
+  Use role-based access control (RBAC) [REF-229] to enforce the roles at the appropriate boundaries.
+  Note that this approach may not protect against horizontal authorization, i.e., it will not protect a user from attacking others with the same role.
+- (Architecture and Design) Ensure that access control checks are performed related to the business logic.
+  These checks may be different than the access control checks that are applied to more generic resources such as files, connections, processes, memory, and database records.
+  For example, a database may restrict access for medical records to a specific database user, but each record might only be intended to be accessible to the patient and the patient's doctor [REF-7].
+- (Architecture and Design) Use a vetted library or framework that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid.
+  For example, consider using authorization frameworks such as the JAAS Authorization Framework [REF-233] and the OWASP ESAPI Access Control feature [REF-45].
+- (Architecture and Design) For web applications, make sure that the access control mechanism is enforced correctly at the server side on every page.
+  Users should not be able to access any unauthorized functionality or information by simply requesting direct access to that page.
+  One way to do this is to ensure that all pages containing sensitive information are not cached, and that all such pages restrict access to requests that are accompanied by an active and authenticated session token associated with a user who has the required permissions to access that page.
+- (System Configuration Installation) Use the access control capabilities of your operating system and server environment and define your access control lists accordingly.
+  Use a default deny policy when defining these ACLs.
+
+== cwe:CWE-918 | Base | Server-Side Request Forgery
+link: https://cwe.mitre.org/data/definitions/918.html
+list: Top 25 (2025)
+also known as: XSPA, SSRF
+The web server receives a URL or similar request from an upstream component and retrieves the contents of this URL, but it does not sufficiently ensure that the request is being sent to the expected destination.
+mitigations:
+- (Implementation Operation) If there is a known list of applications, IP, hostname, and/or domains to which the product is allowed to communicate, then use allowlists to ensure that outgoing requests are restricted to these known entities.
+  The allowlists could be in the application code or possibly enforced by firewalls or network segmentation [REF-1511].
+- (Implementation Operation) If the product is expected to be able to connect to arbitrary IP addresses or domains, consider using a denylist that includes private network addresses, internal domain names, etc.
+  The denylist could be in the application code or possibly enforced by firewalls or network segmentation [REF-1511].
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+  When constructing outgoing requests from input strings, use stringent allowlists that limit the character set based on the expected value of the parameter in the request.
+  This will indirectly limit the scope of an attack, but this technique is less important than proper output encoding and escaping.
+
+== cwe:CWE-367 | Base | Time-of-check Time-of-use (TOCTOU) Race Condition
+link: https://cwe.mitre.org/data/definitions/367.html
+list: selected (not in the Top 25)
+also known as: TOCTTOU, TOCCTOU
+The product checks the state of a resource before using that resource, but the resource's state can change between the check and the use in a way that invalidates the results of the check.
+mitigations:
+- (Implementation) The most basic advice for TOCTOU vulnerabilities is to not perform a check before the use.
+  This does not resolve the underlying issue of the execution of a function on a resource whose state and identity cannot be assured, but it does help to limit the false sense of security given by the check.
+- (Implementation) When the file being altered is owned by the current user and group, set the effective gid and uid to that of the current user and group when executing this statement.
+- (Architecture and Design) Limit the interleaving of operations on files from multiple processes.
+- (Implementation Architecture and Design) If you cannot perform operations atomically and you must share access to the resource between multiple processes or threads, then try to limit the amount of time (CPU cycles) between the check and use of the resource.
+  This will not fix the problem, but it could make it more difficult for an attack to succeed.
+- (Implementation) Recheck the resource after the use call to verify that the action was taken appropriately.
+- (Architecture and Design) Ensure that some environmental locking mechanism can be used to protect resources effectively.
+- (Implementation) Ensure that locking occurs before the check, as opposed to afterwards, such that the resource, as checked, is the same as it is when in use.
+
+== cwe:CWE-732 | Class | Incorrect Permission Assignment for Critical Resource
+link: https://cwe.mitre.org/data/definitions/732.html
+list: selected (not in the Top 25)
+The product specifies permissions for a security-critical resource in a way that allows that resource to be read or modified by unintended actors.
+mitigations:
+- (Implementation) When using a critical resource such as a configuration file, check to see if the resource has insecure permissions (such as being modifiable by any regular user) [REF-62], and generate an error or even exit the software if there is a possibility that the resource could have been modified by an unauthorized party.
+- (Architecture and Design) Divide the software into anonymous, normal, privileged, and administrative areas.
+  Reduce the attack surface by carefully defining distinct user groups, privileges, and/or roles.
+  Map these against data, functionality, and the related resources.
+  Then set the permissions accordingly.
+  This will allow you to maintain more fine-grained control over your resources. [REF-207]
+- (Architecture and Design Operation) Run the code in a jail or similar sandbox environment that enforces strict boundaries between the process and the operating system.
+  This may effectively restrict which files can be accessed in a particular directory or which commands can be executed by the software.
+  OS-level examples include the Unix chroot jail, AppArmor, and SELinux.
+  In general, managed code may provide some protection.
+  For example, java.io.FilePermission in the Java SecurityManager allows the software to specify restrictions on file operations.
+  This may not be a feasible solution, and it only limits the impact to the operating system; the rest of the application may still be subject to compromise.
+  Be careful to avoid CWE-243 and other weaknesses related to jails.
+- (Implementation Installation) During program startup, explicitly set the default permissions or umask to the most restrictive setting possible.
+  Also set the appropriate permissions during program installation.
+  This will prevent you from inheriting insecure permissions from any user who installs or runs the program.
+- (System Configuration) For all configuration files, executables, and libraries, make sure that they are only readable and writable by the software's administrator.
+- (Documentation) Do not suggest insecure configuration changes in documentation, especially if those configurations can extend to resources and other programs that are outside the scope of the application.
+- (Installation) Do not assume that a system administrator will manually change the configuration to the settings that are recommended in the software's manual.
+- (Operation System Configuration) Ensure that the software runs properly under the United States Government Configuration Baseline (USGCB) [REF-199] or an equivalent hardening configuration guide, which many organizations use to limit the attack surface and potential risk of deployed software.
+- (Implementation System Configuration Operation) When storing data in the cloud (e.g., S3 buckets, Azure blobs, Google Cloud Storage, etc.), use the provider's controls to disable public access.

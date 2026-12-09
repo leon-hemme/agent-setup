@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Check the relative links and #anchors in Markdown files."""
+
+import argparse
+import re
+import subprocess
+import sys
+import unicodedata
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from color import paint
+except ImportError:
+
+    def paint(role, text, stream=None):
+        return text
+
+
+PROG = "link-check"
+
+HELP = """\
+Check that relative links in Markdown files point to files that exist, and that
+#anchors point to headings (or <a id/name>) that exist. Web links are not checked.
+Without FILE, checks every Markdown file git knows in this repository (tracked,
+or untracked and not ignored).
+
+examples:
+  link-check                  check the whole repository
+  link-check README.md docs/*.md
+
+exit status: 0 all links work, 1 broken links or unreadable files, 2 wrong usage
+"""
+
+FENCE = re.compile(r"^\s*(```|~~~)")
+INLINE_CODE = re.compile(r"`+[^`]*`+")
+LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
+HTML_ANCHOR = re.compile(r"<a\s[^>]*\b(?:id|name)\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
+SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+
+
+def slug(text):
+    """GitHub's heading anchor: lower case, no punctuation, spaces to hyphens."""
+    text = INLINE_CODE.sub(lambda m: m.group(0).strip("`"), text)
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = text.lower()
+    kept = []
+    for ch in text:
+        if ch in " -_" or unicodedata.category(ch)[0] in "LN":
+            kept.append(ch)
+    return "".join(kept).replace(" ", "-")
+
+
+def lines_outside_code(text):
+    in_fence = False
+    for number, line in enumerate(text.splitlines(), 1):
+        if FENCE.match(line):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            yield number, line
+
+
+def anchors(text):
+    found, seen = set(), {}
+    for _, line in lines_outside_code(text):
+        m = HEADING.match(line)
+        if m:
+            base = slug(m.group(2))
+            count = seen.get(base, 0)
+            seen[base] = count + 1
+            found.add(base if count == 0 else f"{base}-{count}")
+        for a in HTML_ANCHOR.findall(line):
+            found.add(a)
+    return found
+
+
+def links(text):
+    for number, line in lines_outside_code(text):
+        for m in LINK.finditer(INLINE_CODE.sub("", line)):
+            yield number, m.group(1)
+
+
+class Checker:
+    def __init__(self, root):
+        self.root = root
+        self.cache = {}
+
+    def read(self, path):
+        if path not in self.cache:
+            self.cache[path] = path.read_text(encoding="utf-8")
+        return self.cache[path]
+
+    def check(self, path):
+        try:
+            text = self.read(path)
+        except (OSError, UnicodeDecodeError) as e:
+            return [f"{path}: can't read: {getattr(e, 'strerror', None) or e}"]
+        problems = []
+        for number, target in links(text):
+            problem = self.check_link(path, target)
+            if problem:
+                problems.append(f"{path}:{number}: {target}: {problem}")
+        return problems
+
+    def check_link(self, source, target):
+        if SCHEME.match(target) or target.startswith("//"):
+            return None
+        file_part, _, anchor = target.partition("#")
+        file_part = file_part.split("?", 1)[0]
+        if file_part:
+            dest = (source.parent / file_part).resolve()
+            if self.root not in (dest, *dest.parents):
+                return "points outside the repository"
+            if not dest.exists():
+                return "no such file or folder"
+        else:
+            dest = source.resolve()
+        if not anchor:
+            return None
+        if dest.is_dir() or dest.suffix.lower() not in (".md", ".markdown"):
+            return None
+        try:
+            names = anchors(self.read(dest))
+        except (OSError, UnicodeDecodeError):
+            return "can't read the target to check its anchor"
+        if anchor.lower() not in {a.lower() for a in names}:
+            return f"no heading for #{anchor}"
+        return None
+
+
+def repo_root(start):
+    done = subprocess.run(
+        ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return Path(done.stdout.strip()).resolve() if done.returncode == 0 else None
+
+
+def git_markdown_files(root):
+    done = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if done.returncode != 0:
+        return None
+    names = [n for n in done.stdout.split("\0") if n]
+    return sorted(
+        root / n for n in names if n.lower().endswith((".md", ".markdown")) and (root / n).is_file()
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog=PROG, description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("files", nargs="*", metavar="FILE", help="Markdown files to check")
+    args = parser.parse_args()
+
+    if args.files:
+        files = [Path(f) for f in args.files]
+        root = repo_root(Path.cwd()) or Path.cwd().resolve()
+    else:
+        root = repo_root(Path.cwd())
+        files = git_markdown_files(root) if root else None
+        if files is None:
+            print(paint("error", f"{PROG}: not in a git repository", sys.stderr), file=sys.stderr)
+            print(
+                f"{PROG}: name the files to check, or run it inside a repository", file=sys.stderr
+            )
+            return 2
+        files = [f.relative_to(root) if Path.cwd().resolve() == root else f for f in files]
+
+    checker = Checker(root)
+    problems = []
+    for f in files:
+        problems += checker.check(f)
+    if problems:
+        for p in problems:
+            print(paint("error", f"{PROG}: {p}", sys.stderr), file=sys.stderr)
+        count = len(problems)
+        noun = "problem" if count == 1 else "problems"
+        msg = f"{PROG}: {count} {noun}; fix the links above or the headings they point to"
+        print(paint("error", msg, sys.stderr), file=sys.stderr)
+        return 1
+    count = len(files)
+    print(paint("success", f"{count} {'file' if count == 1 else 'files'} checked, all links work."))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except BrokenPipeError:
+        sys.exit(1)

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "qa-browser": {
+      "type": "stdio",
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec \"{skills}/qa/qa-container\" browser-mcp"
+      ]
+    }
+  }
+}

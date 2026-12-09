@@ -1,0 +1,14 @@
+name  Claude Code
+home  ~/.claude
+found claude ~/.claude
+link  instructions.md       AGENTS.md
+link  claude/CLAUDE.md      CLAUDE.md
+merge claude/settings.json  settings.json
+link  claude/hooks/*        hooks/
+link  claude/agents/*       agents/
+link  claude/skills/*       skills/
+link  claude/scripts/*      scripts/
+link  skills/*              skills/
+link  scripts/*             scripts/
+link  rules/*               rules/
+seed  claude/local.md       local.md

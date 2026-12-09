@@ -1,0 +1,2 @@
+# Template: copy as ruff.toml; ruff doesn't read .editorconfig.
+line-length = 100

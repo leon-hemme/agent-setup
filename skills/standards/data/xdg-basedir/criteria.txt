@@ -1,0 +1,62 @@
+# XDG Base Directory Specification: summary in own words, see SOURCE.md
+
+== xdg:XDG_CONFIG_HOME | - | User configuration
+link: https://specifications.freedesktop.org/basedir-spec/latest/#variables
+User-specific configuration goes under `$XDG_CONFIG_HOME/<app>/`.
+Unset or empty: `$HOME/.config`.
+
+== xdg:XDG_DATA_HOME | - | User data
+link: https://specifications.freedesktop.org/basedir-spec/latest/#variables
+User-specific data files go under `$XDG_DATA_HOME/<app>/`.
+Unset or empty: `$HOME/.local/share`.
+
+== xdg:XDG_STATE_HOME | - | User state
+link: https://specifications.freedesktop.org/basedir-spec/latest/#variables
+State that should survive a restart but is not worth backing up or moving to another machine (history, logs, recently used files, last view or layout, undo history) goes under `$XDG_STATE_HOME/<app>/`.
+Unset or empty: `$HOME/.local/state`.
+
+== xdg:XDG_CACHE_HOME | - | User cache
+link: https://specifications.freedesktop.org/basedir-spec/latest/#variables
+Non-essential data that can be recreated goes under `$XDG_CACHE_HOME/<app>/`.
+Unset or empty: `$HOME/.cache`.
+
+== xdg:XDG_RUNTIME_DIR | - | Runtime files
+link: https://specifications.freedesktop.org/basedir-spec/latest/#variables
+Sockets, pipes, locks and other runtime objects go under `$XDG_RUNTIME_DIR`.
+It belongs to the user alone (mode 0700), exists only while the user is logged in, does not survive a reboot or full logout, may be cleaned up periodically, and is not meant for large files.
+If it is unset, use a replacement with similar properties and print a warning.
+
+== xdg:XDG_CONFIG_DIRS | - | System configuration search path
+link: https://specifications.freedesktop.org/basedir-spec/latest/#variables
+Additional directories to search for configuration, in order of importance, separated like `$PATH`.
+Unset or empty: `/etc/xdg`.
+`$XDG_CONFIG_HOME` comes before all of them.
+
+== xdg:XDG_DATA_DIRS | - | System data search path
+link: https://specifications.freedesktop.org/basedir-spec/latest/#variables
+Additional directories to search for data files, in order of importance, separated like `$PATH`.
+Unset or empty: `/usr/local/share/:/usr/share/`.
+`$XDG_DATA_HOME` comes before all of them.
+
+== xdg:local-bin | - | User executables
+link: https://specifications.freedesktop.org/basedir-spec/latest/#variables
+User-specific executables go in `$HOME/.local/bin`.
+There is no variable for it.
+
+== xdg:absolute-paths | - | Only absolute paths count
+link: https://specifications.freedesktop.org/basedir-spec/latest/#basics
+A relative path in any of these variables is invalid and is ignored (the default applies).
+
+== xdg:precedence | - | Which file wins
+link: https://specifications.freedesktop.org/basedir-spec/latest/#variables
+When the same setting or file exists in several base directories, the one in the more important directory wins: the user directory first, then the search path in its order.
+How files from several directories are merged, if at all, is for each program to define.
+
+== xdg:writing | - | Creating directories and failed writes
+link: https://specifications.freedesktop.org/basedir-spec/latest/#referencing
+A missing directory is created with mode 0700 when a file is written; an existing directory keeps its permissions.
+A failed write is handled, for example with an error message.
+
+== xdg:reading | - | Unreadable locations
+link: https://specifications.freedesktop.org/basedir-spec/latest/#referencing
+A directory or file that is missing or unreadable is skipped while searching; only if nothing usable is found may the program report an error.

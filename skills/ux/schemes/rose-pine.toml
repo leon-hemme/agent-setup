@@ -1,0 +1,135 @@
+# Rosé Pine, as a scheme for the roles in ../colors.md; a test case with a light variant.
+# Palette values and terminal mapping from https://rosepinetheme.com/palette/.
+# NAME_aa: NAME with only its lightness changed to reach the contrast in ../colors.md;
+# the same as NAME where NAME already passes. Roles and terminal use these.
+#
+# Format:
+#   name, source                 what the scheme is and where its colors come from
+#   [variants.NAME]              one per variant; dark = true or false
+#   [variants.NAME.palette]      color name = "#rrggbb"; every variant has the same names
+#   [roles]                      role = palette color; every base role, extended roles optional
+#   [terminal]                   optional: the 16 terminal colors as palette colors
+#   [hover]                      optional: overlay color (palette) and alpha (0-1)
+name = "Rosé Pine"
+source = "https://rosepinetheme.com/palette/"
+
+[variants.main]
+dark = true
+
+[variants.main.palette]
+base = "#191724"
+surface = "#1f1d2e"
+overlay = "#26233a"
+muted = "#6e6a86"
+subtle = "#908caa"
+text = "#e0def4"
+love = "#eb6f92"
+gold = "#f6c177"
+rose = "#ebbcba"
+pine = "#31748f"
+foam = "#9ccfd8"
+iris = "#c4a7e7"
+highlight_low = "#21202e"
+highlight_med = "#403d52"
+highlight_high = "#524f67"
+subtle_aa = "#aba8bf"
+love_aa = "#ef8eaa"
+pine_aa = "#71b4ce"
+rose_aa = "#ebbcba"
+gold_aa = "#f6c177"
+foam_aa = "#9ccfd8"
+iris_aa = "#c4a7e7"
+muted_aa = "#8b88a1"
+
+[variants.moon]
+dark = true
+
+[variants.moon.palette]
+base = "#232136"
+surface = "#2a273f"
+overlay = "#393552"
+muted = "#6e6a86"
+subtle = "#908caa"
+text = "#e0def4"
+love = "#eb6f92"
+gold = "#f6c177"
+rose = "#ea9a97"
+pine = "#3e8fb0"
+foam = "#9ccfd8"
+iris = "#c4a7e7"
+highlight_low = "#2a283e"
+highlight_med = "#44415a"
+highlight_high = "#56526e"
+subtle_aa = "#b2afc4"
+love_aa = "#f197b1"
+pine_aa = "#7eb9d1"
+rose_aa = "#eb9e9b"
+gold_aa = "#f6c177"
+foam_aa = "#9ccfd8"
+iris_aa = "#c4a7e7"
+muted_aa = "#918da5"
+
+[variants.dawn]
+dark = false
+
+[variants.dawn.palette]
+base = "#faf4ed"
+surface = "#fffaf3"
+overlay = "#f2e9e1"
+muted = "#9893a5"
+subtle = "#797593"
+text = "#464261"
+love = "#b4637a"
+gold = "#ea9d34"
+rose = "#d7827e"
+pine = "#286983"
+foam = "#56949f"
+iris = "#907aa9"
+highlight_low = "#f4ede8"
+highlight_med = "#dfdad9"
+highlight_high = "#cecacd"
+subtle_aa = "#605c76"
+love_aa = "#93475c"
+pine_aa = "#276781"
+rose_aa = "#a93a34"
+gold_aa = "#86530e"
+foam_aa = "#3b666d"
+iris_aa = "#6c5685"
+muted_aa = "#7d778e"
+
+[roles]
+background = "base"
+surface = "surface"
+raised = "overlay"
+selection = "highlight_med"
+current = "highlight_low"
+border = "highlight_high"
+outline = "muted_aa"
+text = "text"
+muted = "subtle_aa"
+error = "love_aa"
+warning = "gold_aa"
+success = "pine_aa"
+info = "foam_aa"
+accent = "iris_aa"
+added = "pine_aa"
+removed = "love_aa"
+changed = "rose_aa"
+
+[terminal]
+black = "overlay"
+red = "love_aa"
+green = "pine_aa"
+yellow = "gold_aa"
+blue = "foam_aa"
+magenta = "iris_aa"
+cyan = "rose"
+white = "text"
+bright_black = "muted"
+bright_red = "love_aa"
+bright_green = "pine_aa"
+bright_yellow = "gold_aa"
+bright_blue = "foam_aa"
+bright_magenta = "iris_aa"
+bright_cyan = "rose"
+bright_white = "text"

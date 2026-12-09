@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Check a color scheme against the roles in colors.md, or export its role colors."""
+
+import argparse
+import json
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROLES_MD = HERE / "colors.md"
+sys.path.insert(0, str(HERE.parent.parent / "scripts"))
+try:
+    from color import paint
+except ImportError:
+
+    def paint(role, text, stream=None):
+        return text
+
+
+PROG = "colors"
+HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+BASE16 = ("black", "red", "green", "yellow", "blue", "magenta", "cyan", "white")
+TERMINAL = [*BASE16, *(f"bright_{c}" for c in BASE16)]
+TEXT_KINDS = ("status", "accent", "text")
+KINDS = (*TEXT_KINDS, "background", "border")
+MIN_TEXT = 4.5
+MIN_OUTLINE = 3.0
+HOVER_ROLES = ("text",)
+CHECKED_BORDERS = ("outline",)
+
+USAGE = """\
+usage: colors check SCHEME
+       colors export css|json|terminal SCHEME [--variant NAME]"""
+
+HELP = f"""\
+Check a color scheme against the roles in colors.md, or export its role colors.
+
+{USAGE}
+
+  check     contrast in every variant: every text role on every background role, text
+            also under the hover overlay, outline at 3:1 (border is decoration and has
+            no minimum); the terminal colors carry the roles the roles table gives them;
+            the roles table itself is complete
+  export    the role colors of one variant: css (custom properties), json, or terminal
+            (the 16 terminal colors, one "name #rrggbb" line each)
+  SCHEME    a scheme file, e.g. schemes/rose-pine.toml (format in that file)
+  --variant the variant to export; default: the first one in the file
+  -h, --help  show this help
+
+exit status: 0 fine, 1 check found problems, 2 wrong usage or a broken scheme file"""
+
+
+class SchemeError(Exception):
+    pass
+
+
+# --- roles table --------------------------------------------------------------------
+
+
+def read_roles(path=ROLES_MD):
+    """Roles from the table in colors.md: name -> {layer, kind, mark, terminal}."""
+    roles = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) != 8 or cells[1] in ("Role", "") or set(cells[1]) <= set("-"):
+            continue
+        name, layer, kind, _means, mark, terminal = cells[1:7]
+        roles[name] = {"layer": layer, "kind": kind, "mark": mark, "terminal": terminal}
+    return roles
+
+
+def table_problems(roles):
+    """Problems in the roles table itself."""
+    out = []
+    if not roles:
+        out.append("colors.md has no roles table.")
+    for name, r in roles.items():
+        if r["layer"] not in ("base", "extended"):
+            out.append(f"role {name}: layer '{r['layer']}' is not base or extended.")
+        if r["kind"] not in KINDS:
+            out.append(f"role {name}: kind '{r['kind']}' is not one of {', '.join(KINDS)}.")
+        if r["kind"] == "status" and r["mark"] in ("", "-"):
+            out.append(f"role {name}: a status role needs a mark, so color is never alone.")
+        term = r["terminal"]
+        if term not in ("-", "default") and term not in TERMINAL:
+            out.append(f"role {name}: terminal color '{term}' is not one of the 16.")
+    return out
+
+
+# --- scheme -------------------------------------------------------------------------
+
+
+def load_scheme(path, roles):
+    """The scheme as {name, variants: {name: {dark, roles: {role: hex}, terminal, hover}}}."""
+    where = str(path)
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except OSError as e:
+        raise SchemeError(f"{where}: can't read it ({e.strerror}).") from e
+    except tomllib.TOMLDecodeError as e:
+        raise SchemeError(f"{where}: not valid TOML: {e}.") from e
+
+    variants = data.get("variants")
+    if not isinstance(variants, dict) or not variants:
+        raise SchemeError(f"{where}: no [variants.NAME] section; add at least one variant.")
+    role_map = data.get("roles")
+    if not isinstance(role_map, dict):
+        raise SchemeError(f"{where}: no [roles] section; map each role to a palette color.")
+    for name in role_map:
+        if name not in roles:
+            raise SchemeError(
+                f"{where}: [roles] {name} is not a role in colors.md; "
+                f"use one of {', '.join(roles)}."
+            )
+    missing = [n for n, r in roles.items() if r["layer"] == "base" and n not in role_map]
+    if missing:
+        raise SchemeError(f"{where}: [roles] lacks base roles {', '.join(missing)}; add them.")
+    terminal = data.get("terminal", {})
+    if not isinstance(terminal, dict):
+        raise SchemeError(f"{where}: [terminal] must be a table of terminal colors.")
+    for slot in terminal:
+        if slot not in TERMINAL:
+            raise SchemeError(
+                f"{where}: [terminal] {slot} is not a terminal color; use {', '.join(TERMINAL)}."
+            )
+    hover = data.get("hover")
+
+    out = {"name": data.get("name", path.stem), "variants": {}}
+    for vname, v in variants.items():
+        palette = v.get("palette") if isinstance(v, dict) else None
+        if not isinstance(palette, dict) or not palette:
+            raise SchemeError(f"{where}: [variants.{vname}.palette] is missing or empty.")
+        if not isinstance(v.get("dark"), bool):
+            raise SchemeError(f"{where}: [variants.{vname}] needs dark = true or false.")
+        for cname, value in palette.items():
+            if not isinstance(value, str) or not HEX.match(value):
+                raise SchemeError(
+                    f"{where}: [variants.{vname}.palette] {cname} = {value!r} is not "
+                    'a color; write it as "#rrggbb".'
+                )
+
+        def color(section, key, ref, vname=vname, palette=palette):
+            if not isinstance(ref, str) or ref not in palette:
+                raise SchemeError(
+                    f"{where}: [{section}] {key} = {ref!r} is not a color in "
+                    f"[variants.{vname}.palette]; use one of {', '.join(palette)}."
+                )
+            return palette[ref].lower()
+
+        entry = {
+            "dark": v["dark"],
+            "roles": {r: color("roles", r, ref) for r, ref in role_map.items()},
+            "terminal": {s: color("terminal", s, ref) for s, ref in terminal.items()},
+            "hover": None,
+        }
+        if hover is not None:
+            alpha = hover.get("alpha") if isinstance(hover, dict) else None
+            if not isinstance(alpha, (int, float)) or not 0 < alpha < 1:
+                raise SchemeError(f"{where}: [hover] needs alpha between 0 and 1, e.g. 0.15.")
+            entry["hover"] = (color("hover", "color", hover.get("color")), float(alpha))
+        out["variants"][vname] = entry
+    out["role_names"] = role_map
+    out["terminal_names"] = terminal
+    return out
+
+
+# --- contrast -----------------------------------------------------------------------
+
+
+def rgb(hex_color):
+    return tuple(int(hex_color[i : i + 2], 16) for i in (1, 3, 5))
+
+
+def luminance(hex_color):
+    def lin(c):
+        c /= 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (lin(c) for c in rgb(hex_color))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def floor1(x):
+    """x to one decimal, rounded down, so a failing ratio never shows as the minimum."""
+    return f"{int(x * 10) / 10:.1f}"
+
+
+def ratio(a, b):
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def blend(top, alpha, below):
+    mixed = (round(t * alpha + b * (1 - alpha)) for t, b in zip(rgb(top), rgb(below)))
+    return "#" + "".join(f"{c:02x}" for c in mixed)
+
+
+def check(scheme, roles):
+    """Problem lines, each naming variant, roles, colors and the contrast found."""
+    out = []
+    for vname, v in scheme["variants"].items():
+        colors = v["roles"]
+        plain = [(r, colors[r]) for r in colors if roles[r]["kind"] == "background"]
+        hovered = []
+        if v["hover"]:
+            top, alpha = v["hover"]
+            hovered = [(f"hover on {r}", blend(top, alpha, c)) for r, c in plain]
+        for role, fg in colors.items():
+            kind = roles[role]["kind"]
+            if kind in TEXT_KINDS:
+                need = MIN_TEXT
+                backgrounds = plain + (hovered if role in HOVER_ROLES else [])
+            elif role in CHECKED_BORDERS:
+                need, backgrounds = MIN_OUTLINE, plain
+            else:
+                continue
+            fails = [(ratio(fg, bg), name, bg) for name, bg in backgrounds]
+            fails = sorted(f for f in fails if f[0] < need)
+            if fails:
+                got, bg_name, bg = fails[0]
+                more = f" and {len(fails) - 1} more" if len(fails) > 1 else ""
+                out.append(
+                    f"{vname}: {role} ({scheme['role_names'][role]} {fg}) needs {need:g}:1, "
+                    f"has {floor1(got)}:1 on {bg_name} ({bg}){more}"
+                )
+        for role, r in roles.items():
+            slot = r["terminal"]
+            if slot in ("-", "default") or not v["terminal"] or role not in colors:
+                continue
+            have = v["terminal"].get(slot)
+            if have != colors[role]:
+                out.append(
+                    f"{vname}: terminal {slot} is {have or 'not set'}, but the {role} role "
+                    f"({colors[role]}) needs it; set [terminal] {slot} = "
+                    f'"{scheme["role_names"][role]}"'
+                )
+    return out
+
+
+# --- export -------------------------------------------------------------------------
+
+
+def export(scheme, fmt, variant):
+    v = scheme["variants"][variant]
+    if fmt == "css":
+        lines = [f"/* {scheme['name']}, {variant}: generated by colors export */", ":root {"]
+        lines += [f"  --color-{r}: {c};" for r, c in v["roles"].items()]
+        if v["hover"]:
+            top, alpha = v["hover"]
+            lines.append(f"  --color-hover: {top};")
+            lines.append(f"  --color-hover-alpha: {alpha:g};")
+        return "\n".join([*lines, "}"])
+    if fmt == "json":
+        data = {"name": scheme["name"], "variant": variant, "dark": v["dark"], "roles": v["roles"]}
+        data["terminal"] = v["terminal"]
+        if v["hover"]:
+            data["hover"] = {"color": v["hover"][0], "alpha": v["hover"][1]}
+        return json.dumps(data, indent=2, ensure_ascii=False)
+    if not v["terminal"]:
+        raise SchemeError("the scheme has no [terminal] section to export.")
+    return "\n".join(f"{s} {v['terminal'][s]}" for s in TERMINAL if s in v["terminal"])
+
+
+# --- command line -------------------------------------------------------------------
+
+
+class UsageError(Exception):
+    pass
+
+
+def parse(argv):
+    p = argparse.ArgumentParser(prog=PROG, usage=USAGE, add_help=False)
+    p.add_argument("-h", "--help", action="store_true")
+    p.add_argument("--variant")
+    p.add_argument("words", nargs="*")
+    p.error = lambda msg: (_ for _ in ()).throw(UsageError(msg))
+    args = p.parse_args(argv)
+    if args.help:
+        return args
+    w = args.words
+    if w[:1] == ["check"] and len(w) == 2 and not args.variant:
+        return args
+    if w[:1] == ["export"] and len(w) == 3 and w[1] in ("css", "json", "terminal"):
+        return args
+    raise UsageError("wrong arguments" if w else "")
+
+
+def error(msg):
+    print(paint("error", f"{PROG}: {msg}", sys.stderr), file=sys.stderr)
+
+
+def main(argv):
+    try:
+        args = parse(argv)
+    except UsageError as e:
+        if str(e):
+            error(str(e))
+        print(USAGE, file=sys.stderr)
+        print(f"Run '{PROG} --help' for more.", file=sys.stderr)
+        return 2
+    if args.help:
+        print(HELP)
+        return 0
+
+    roles = read_roles()
+    problems = table_problems(roles)
+    if problems:
+        for line in problems:
+            error(line)
+        return 2
+    try:
+        scheme = load_scheme(Path(args.words[-1]), roles)
+        if args.words[0] == "export":
+            variant = args.variant or next(iter(scheme["variants"]))
+            if variant not in scheme["variants"]:
+                names = ", ".join(scheme["variants"])
+                raise SchemeError(f"no variant '{variant}' in {args.words[-1]}; use {names}.")
+            print(export(scheme, args.words[1], variant))
+            return 0
+    except SchemeError as e:
+        error(str(e))
+        return 2
+
+    problems = check(scheme, roles)
+    for line in problems:
+        print(f"{paint('error', '✗')} {line}")
+    names = ", ".join(scheme["variants"])
+    if problems:
+        n = len(problems)
+        print(
+            paint(
+                "error", f"{n} {'problem' if n == 1 else 'problems'} in {scheme['name']} ({names})."
+            )
+        )
+        return 1
+    print(paint("success", f"✓ {scheme['name']} ({names}): every role passes."))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except BrokenPipeError:
+        sys.exit(1)

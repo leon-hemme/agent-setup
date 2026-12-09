@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Prints the MCP servers from servers.json in one tool's config format.
+
+Usage: generate TOOL     TOOL: claude (.mcp.json form), copilot (~/.copilot/mcp-config.json)
+       generate --check  servers.json matches the servers the Claude agents define inline
+Exit: 0 fine, 1 check failed, 2 usage.
+"{skills}" in a server stands for the tool's skills folder. Only stdio servers are
+supported; paste the output into the tool's own config file.
+"""
+
+import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "scripts"))
+try:
+    from color import paint
+except ImportError:
+
+    def paint(role, text, stream=None):
+        return text
+
+
+SERVERS = json.loads((HERE / "servers.json").read_text())["mcpServers"]
+AGENTS = HERE.parent / "claude" / "agents"
+SKILLS = {
+    "claude": "$HOME/.claude/skills",
+    "copilot": "${COPILOT_HOME:-$HOME/.copilot}/skills",
+}
+
+
+def servers(tool):
+    out = {}
+    for name, s in SERVERS.items():
+        s = json.loads(json.dumps(s).replace("{skills}", SKILLS[tool]))
+        out[name] = s
+    return out
+
+
+def claude():
+    return json.dumps({"mcpServers": servers("claude")}, indent=2)
+
+
+def copilot():
+    out = {}
+    for name, s in servers("copilot").items():
+        out[name] = {
+            "type": "local",
+            "command": s["command"],
+            "args": s.get("args", []),
+            "tools": ["*"],
+        }
+    return json.dumps({"mcpServers": out}, indent=2)
+
+
+FORMATS = {"claude": claude, "copilot": copilot}
+
+
+def agent_servers():
+    import yaml
+
+    found = {}
+    for path in sorted(AGENTS.glob("*.md")):
+        text = path.read_text()
+        if not text.startswith("---\n"):
+            continue
+        block = []
+        for line in text.split("---\n", 2)[1].splitlines():
+            if block and line[:1] not in (" ", "-"):
+                break
+            if block or line.startswith("mcpServers:"):
+                block.append(line)
+        meta = yaml.safe_load("\n".join(block)) or {}
+        for entry in meta.get("mcpServers") or []:
+            if isinstance(entry, dict):
+                for name, s in entry.items():
+                    found[name] = (path.name, s)
+    return found
+
+
+def check():
+    try:
+        found = agent_servers()
+    except ImportError:
+        print(
+            paint(
+                "error",
+                "generate --check: needs PyYAML. Install it: 'sudo pacman -S python-yaml' "
+                "or 'sudo apt install python3-yaml'.",
+                sys.stderr,
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    expected = servers("claude")
+    bad = 0
+    for name, (agent, s) in found.items():
+        if expected.get(name) != s:
+            print(
+                paint(
+                    "error",
+                    f"MCP server {name} in claude/agents/{agent} differs from mcp/servers.json.",
+                )
+            )
+            bad = 1
+    for name in expected.keys() - found.keys():
+        print(paint("error", f"MCP server {name} in mcp/servers.json is used by no agent."))
+        bad = 1
+    return bad
+
+
+def main(args):
+    if args == ["--check"]:
+        return check()
+    if len(args) != 1 or args[0] not in FORMATS:
+        print(f"Usage: generate {{{','.join(FORMATS)}}} | --check", file=sys.stderr)
+        return 2
+    print(FORMATS[args[0]]())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,66 @@
+#!/bin/sh
+# Checks the setup in this folder; for git hooks and CI.
+# Exit: 0 fine, 1 a check failed. A proof tool that isn't installed is named, not skipped silently.
+set -u
+root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+cd "$root" || exit 1
+status=0
+color_sh="$root/scripts/color.sh"
+if [ -f "$color_sh" ]; then
+    # shellcheck source=/dev/null
+    . "$color_sh"
+else
+    paint() { printf '%s' "$2"; }
+fi
+
+fail() {
+    printf '%s\n' "$(paint error "✗ $1")"
+    status=1
+}
+
+run() {
+    name=$1
+    shift
+    if ! command -v "$name" >/dev/null; then
+        printf '%s\n' "$(paint warning "◐ not checked: $name is not installed (see docs/STANDARDS.md)")"
+        return
+    fi
+    "$@" || fail "$name found problems."
+}
+
+shell_files=$(grep -rlI --exclude-dir=.git --exclude-dir=data --exclude-dir=tests --exclude='*.bak-*' \
+    -m1 -E '^#!(/bin/(ba)?sh|/usr/bin/env (ba)?sh)' install check scripts skills claude 2>/dev/null)
+python_files=$(grep -rlI --exclude-dir=.git --exclude-dir=data --exclude='*.bak-*' \
+    -m1 -E '^#!/usr/bin/env python3' install check scripts skills claude mcp 2>/dev/null)
+
+mcp/generate --check || fail "mcp/generate found problems."
+if ! out=$(cd tests && python3 -m unittest 2>&1); then
+    printf '%s\n' "$out"
+    fail "The tests above failed."
+fi
+scripts/link-check >/dev/null || fail "link-check found broken links; run scripts/link-check."
+
+# Shared parts name no tool's install folder: skills and scripts find their files by relative path.
+# shellcheck disable=SC2088,SC2016
+if grep -rnE --exclude-dir=data --exclude='*.bak-*' '~/\.claude|\$HOME/\.claude|~/dotfiles' skills scripts instructions.md; then
+    fail "The lines above name a tool's install folder in a shared part."
+fi
+
+# shellcheck disable=SC2086
+run shellcheck shellcheck $shell_files
+# shellcheck disable=SC2086
+run shfmt shfmt -d $shell_files
+# shellcheck disable=SC2086
+run ruff ruff check -q tests scripts $python_files
+# shellcheck disable=SC2086
+run ruff ruff format --check -q tests scripts $python_files
+# gitleaks before 8.19 has no 'dir'; 'detect --no-git' scans the same files.
+if command -v gitleaks >/dev/null && ! gitleaks dir --help >/dev/null 2>&1; then
+    printf '%s\n' "○ gitleaks has no 'dir' command (it came in 8.19); scanned with 'gitleaks detect --no-git' instead."
+    run gitleaks gitleaks detect --no-git --source . --redact --no-banner --log-level warn
+else
+    run gitleaks gitleaks dir --redact --no-banner --log-level warn .
+fi
+
+[ $status -eq 0 ] && paint success "✓ All checks passed." && echo
+exit $status

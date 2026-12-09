@@ -1,0 +1,37 @@
+# Template: copy as .pre-commit-config.yaml, keep the hooks for the project's languages,
+# then run `pre-commit install`. Installed tools only (language: system), no network.
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks
+        entry: gitleaks git --pre-commit --staged --redact
+        language: system
+        pass_filenames: false
+      - id: shfmt
+        name: shfmt
+        entry: shfmt -d
+        language: system
+        types: [shell]
+        exclude_types: [zsh]
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        types: [shell]
+        exclude_types: [zsh]
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format --check --diff
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-check
+        name: ruff check
+        entry: ruff check
+        language: system
+        types_or: [python, pyi]
+      - id: stylua
+        name: stylua
+        entry: stylua --check
+        language: system
+        types: [lua]

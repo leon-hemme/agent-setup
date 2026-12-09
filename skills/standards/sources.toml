@@ -1,0 +1,176 @@
+# Standards sources
+# kind "fetched": `standards update <id>` downloads, normalizes and writes data/<id>/.
+# kind "summary": own words, written by hand from the original (its license forbids copying).
+
+[wcag2ict]
+name = "WCAG 2.2, with WCAG2ICT notes for non-web software"
+area = "accessibility"
+tier = "A"
+kind = "fetched"
+license = "W3C Document License"
+license_url = "https://www.w3.org/Consortium/Legal/copyright-documents"
+home = "https://www.w3.org/TR/wcag2ict-22/"
+repo = "w3c/wcag2ict"
+json_path = "wcag.json"
+proof = "tester walk-through (keyboard only, NO_COLOR=1, TERM=dumb, piped output), the ux skill's contrast calculation, a screen reader by hand"
+
+[clig]
+name = "Command Line Interface Guidelines"
+area = "cli"
+tier = "B"
+kind = "fetched"
+license = "CC BY-SA 4.0"
+license_url = "https://creativecommons.org/licenses/by-sa/4.0/"
+home = "https://clig.dev/"
+repo = "cli-guidelines/cli-guidelines"
+path = "content/_index.md"
+authors = "Aanand Prasad, Ben Firshman, Carl Tashian, Eva Parish"
+proof = "tester walk-through, code review"
+
+[posix-syntax]
+name = "POSIX.1-2024 Utility Syntax Guidelines (section 12.2)"
+area = "cli"
+tier = "B"
+kind = "summary"
+license = "All rights reserved (IEEE and The Open Group): summary in own words, not a copy"
+home = "https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02"
+version = "POSIX.1-2024 (IEEE Std 1003.1-2024)"
+proof = "code review; tests of the argument parser"
+
+[xdg-basedir]
+name = "XDG Base Directory Specification"
+area = "files"
+tier = "B"
+kind = "summary"
+license = "No license stated for this spec: summary in own words, not a copy"
+home = "https://specifications.freedesktop.org/basedir-spec/latest/"
+version = "0.8"
+proof = "code review; tests with XDG_* variables set, unset and empty"
+
+[cwe]
+name = "CWE Top 25 plus selected weaknesses"
+area = "security"
+tier = "A"
+kind = "fetched"
+license = "CWE Terms of Use (MITRE)"
+license_url = "https://cwe.mitre.org/about/termsofuse.html"
+home = "https://cwe.mitre.org/top25/"
+top25_view = 1435
+top25_year = 2025
+# Outside the Top 25, relevant for tools that work on files
+extra = [367, 732]
+proof = "gosec (findings carry CWE IDs), govulncheck, code review"
+
+[aria-apg]
+name = "WAI-ARIA Authoring Practices Guide (patterns)"
+area = "web"
+tier = "B"
+kind = "fetched"
+license = "W3C Software and Document License"
+license_url = "https://www.w3.org/Consortium/Legal/copyright-software"
+home = "https://www.w3.org/WAI/ARIA/apg/"
+repo = "w3c/aria-practices"
+proof = "axe-core, keyboard and screen reader by hand"
+
+[asvs]
+name = "OWASP Application Security Verification Standard 5.0"
+area = "security-web"
+tier = "A"
+kind = "fetched"
+license = "CC BY-SA 4.0"
+license_url = "https://creativecommons.org/licenses/by-sa/4.0/"
+home = "https://github.com/OWASP/ASVS"
+repo = "OWASP/ASVS"
+tag = "v5.0.0"
+path = "5.0/docs_en/OWASP_Application_Security_Verification_Standard_5.0.0_en.flat.json"
+proof = "Semgrep, CodeQL, code review"
+
+# Drafts: planned, not built, never cited
+
+[fd-desktop-entry]
+status = "draft"
+name = "freedesktop Desktop Entry Specification"
+area = "desktop"
+tier = "B"
+kind = "summary"
+license = "to check: same repository as the XDG Base Directory spec, which states no license"
+home = "https://specifications.freedesktop.org/desktop-entry-spec/latest/"
+ids = "keys and section anchors, e.g. desktop-entry:Exec"
+proof = "desktop-file-validate, code review"
+
+[fd-icon-theme]
+status = "draft"
+name = "freedesktop Icon Theme Specification"
+area = "desktop"
+tier = "B"
+kind = "summary"
+license = "to check: same repository as the XDG Base Directory spec"
+home = "https://specifications.freedesktop.org/icon-theme-spec/latest/"
+ids = "section anchors"
+proof = "code review"
+
+[fd-notifications]
+status = "draft"
+name = "freedesktop Desktop Notifications Specification"
+area = "desktop"
+tier = "B"
+kind = "summary"
+license = "to check: same repository as the XDG Base Directory spec"
+home = "https://specifications.freedesktop.org/notification-spec/latest/"
+ids = "section anchors, e.g. notifications:urgency-levels"
+proof = "code review, checked on screen"
+
+[gnome-hig]
+status = "draft"
+name = "GNOME Human Interface Guidelines"
+area = "desktop"
+tier = "B"
+kind = "fetched or summary, after the license check"
+license = "to check"
+home = "https://developer.gnome.org/hig/"
+ids = "page and section anchors"
+proof = "checked on screen, screen reader by hand"
+
+[kde-hig]
+status = "draft"
+name = "KDE Human Interface Guidelines"
+area = "desktop"
+tier = "B"
+kind = "fetched or summary, after the license check"
+license = "to check"
+home = "https://develop.kde.org/hig/"
+ids = "page and section anchors"
+proof = "checked on screen, screen reader by hand"
+
+[semver]
+status = "draft"
+name = "Semantic Versioning 2.0.0"
+area = "project"
+tier = "B"
+kind = "fetched"
+license = "to check: believed to be CC BY 3.0"
+home = "https://semver.org/"
+ids = "rule numbers, e.g. semver:8"
+proof = "code review of version changes"
+
+[owasp-cheatsheets]
+status = "draft"
+name = "OWASP Cheat Sheet Series"
+area = "security-web"
+tier = "B"
+kind = "fetched"
+license = "CC BY-SA 4.0 (to confirm)"
+home = "https://github.com/OWASP/CheatSheetSeries"
+ids = "sheet and section anchors"
+proof = "code review"
+
+[opencre]
+status = "draft"
+name = "OpenCRE links between security standards"
+area = "security-web"
+tier = "B"
+kind = "fetched (links only)"
+license = "to check"
+home = "https://www.opencre.org/"
+ids = "CRE ids, used to link asvs, cwe and cheat sheet entries"
+proof = "none (cross-references only)"

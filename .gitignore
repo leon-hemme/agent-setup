@@ -1,0 +1,14 @@
+# backups made while editing
+*.bak-*
+
+# generated
+__pycache__/
+.ruff_cache/
+.cc-writes/
+*.log
+
+# private, per machine
+/INBOX.md
+
+# agent tools' own state for this repo
+/.claude/

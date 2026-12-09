@@ -1,0 +1,1361 @@
+#!/usr/bin/env python3
+"""Installs the agent setup for the agent tools you use.
+
+Each tool has a folder here with a `targets` file that says where the tool keeps its
+files and what goes there. See docs/INSTALL.md, "Adding a tool".
+"""
+
+import argparse
+import datetime
+import difflib
+import filecmp
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent
+sys.path.insert(0, str(REPO / "scripts"))
+try:
+    from color import paint
+except ImportError:
+
+    def paint(role, text, stream=None):
+        return text
+
+
+HOME = Path(os.path.expanduser("~"))
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config") / "agent-setup" / "tools"
+EXTRA = CONFIG.with_name("extra")
+STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local" / "state") / "agent-setup"
+EXTRAS = []  # folders from EXTRA, linked like the repo's own folder entries
+NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+MCP_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+MCP_SOURCE = "mcp/servers.json"
+JUNK = {"__pycache__", ".claude", ".cc-writes", ".ruff_cache"}
+TODAY = datetime.date.today().isoformat()
+APPLYING = False
+
+USAGE = """\
+usage: install [--copy | --link] [--choose] [--dry-run] [--yes] [--no-input]
+               [--add SOURCE]... [TOOL...]
+       install --diff | --sync-back | --status"""
+
+HELP = f"""\
+Install the agent setup for the agent tools you use.
+
+{USAGE}
+
+Without TOOL, the tools saved from the last run are used; on the first run you are
+asked which tools you use. Your choice is saved in {CONFIG}.
+
+  TOOL          a tool to install for, e.g. claude; several are allowed
+  --copy        copy the files instead of linking them (no symlinks, e.g. on a work machine)
+  --link        link the files (the default); switches a copy install back to links
+  --choose      ask again which tools to install for
+  --add SOURCE  add a private folder: SOURCE is a folder, or a git URL that is cloned
+                next to this repo (e.g. ~/agent-setup-personal); it is added to the extra
+                file below, then installed. Its hooks and scripts run as you: add only
+                repos you trust. Several --add are allowed.
+  -n, --dry-run show what would change, change nothing
+  -y, --yes     don't ask before replacing or renaming files
+  --no-input    never ask; fail instead when an answer is missing
+  --diff        show how the files of a copy install differ from the repo, and how a
+                merged file changed since install wrote it
+  --sync-back   copy files changed in a copy install back into the repo; asks first, with
+                default no when that would overwrite uncommitted changes
+  --status      show for this repo and each extra folder: uncommitted files and commits to
+                push or pull; runs 'git fetch' first, which only updates what git knows
+                about the remote, and never commits, pulls or pushes
+  -h, --help    show this help
+
+Folders listed in {EXTRA}, one per line (e.g. ~/agent-setup-work), and
+non-empty folders in this repo's layers/ (e.g. a submodule) are installed too: each entry of their folders that a targets file installs entry by entry
+(e.g. skills/*) gets installed the same way. An entry whose name another folder already
+has is skipped and named.
+
+A 'merge' file (e.g. Claude Code's settings.json) is written from the repo's file plus the
+same file in each extra folder: objects merged key by key, lists combined; a value both set
+differently keeps the repo's (or the earlier folder's) and is named. Without such a file in
+an extra folder it is linked or copied as usual. Edits to a merged file take effect after
+running install again.
+
+Files in the way are never lost: a real file or folder is renamed to <name>.bak-<date>
+first; a link that points elsewhere is replaced.
+
+examples:
+  install                  install for the saved tools, or ask which ones
+  install claude copilot   install for Claude Code and GitHub Copilot
+  install --copy claude    copy instead of link
+  install --dry-run        show what would change, change nothing
+
+exit status: 0 done, 1 failed or cancelled, 2 wrong usage"""
+
+
+class UsageError(Exception):
+    pass
+
+
+def say(msg=""):
+    print(msg, file=sys.stderr)
+
+
+def error(msg):
+    say(paint("error", msg, sys.stderr))
+
+
+def plural(n, word):
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def tilde(path):
+    path = Path(path)
+    try:
+        return "~/" + str(path.relative_to(HOME))
+    except ValueError:
+        return str(path)
+
+
+# --- adapters -------------------------------------------------------------------
+
+
+class Adapter:
+    def __init__(self, tool):
+        self.tool = tool
+        self.name = tool
+        self.docs = []
+        self.home = None
+        self.found_by = []
+        self.rules = []  # (kind, src, dest)
+        self.read(REPO / tool / "targets")
+
+    def fail(self, lineno, msg):
+        raise SystemExit(f"install: {self.tool}/targets line {lineno}: {msg}")
+
+    def read(self, path):
+        for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            key, _, rest = line.partition(" ")
+            rest = rest.strip()
+            words = rest.split()
+            if key == "name":
+                self.name = rest
+            elif key == "docs":
+                self.docs.append(rest)
+            elif key == "home":
+                if not words or len(words) > 2:
+                    self.fail(lineno, "use 'home ~/FOLDER [ENV_VAR]'")
+                default = home_path(words[0], HOME) or self.fail(lineno, f"{words[0]} is outside ~")
+                env = os.environ.get(words[1]) if len(words) == 2 else None
+                self.home = Path(env) if env else default
+            elif key == "found":
+                self.found_by = words
+            elif key in ("link", "seed", "merge"):
+                if len(words) != 2:
+                    self.fail(lineno, f"use '{key} SOURCE TARGET'")
+                src, dest = words
+                if not safe_rel(src.removesuffix("/*")):
+                    self.fail(lineno, f"source {src} must be a path inside the repo")
+                if key == "merge" and src.endswith("/*"):
+                    self.fail(lineno, "a merge source is one JSON file, not dir/*")
+                layer_only = key == "link" and src.endswith("/*")
+                if not layer_only and not (REPO / src).exists():
+                    self.fail(lineno, f"source {src} doesn't exist")
+                self.rules.append((key, src, dest, lineno))
+            else:
+                self.fail(lineno, f"unknown line type '{key}'")
+        if self.home is None:
+            raise SystemExit(f"install: {self.tool}/targets has no 'home' line")
+        for key, src, dest, lineno in self.rules:
+            if self.target(dest) is None:
+                self.fail(lineno, f"target {dest} is outside the home folder")
+
+    def target(self, dest):
+        """Target path for dest: relative to the tool's home, or to ~ with '~/'."""
+        return home_path(dest, self.home)
+
+    def found(self):
+        for word in self.found_by:
+            if word.startswith("~/"):
+                if (HOME / word[2:]).exists():
+                    return word
+            elif shutil.which(word):
+                return f"{word} command"
+        return None
+
+
+def safe_rel(path):
+    p = Path(path)
+    return not p.is_absolute() and ".." not in p.parts and str(p) not in ("", ".")
+
+
+def home_path(dest, base):
+    if dest.startswith("~/"):
+        base, dest = HOME, dest[2:]
+    if not safe_rel(dest.rstrip("/")):
+        return None
+    path = Path(os.path.normpath(base / dest))
+    if path != HOME and HOME not in path.parents:
+        return None
+    return path
+
+
+def adapters():
+    found = {}
+    for folder in sorted(REPO.iterdir()):
+        if (folder / "targets").is_file() and NAME.match(folder.name):
+            found[folder.name] = folder.name
+    return found
+
+
+def entries(src, root=REPO):
+    """Source paths for a rule: one, or each entry of a folder for 'dir/*'."""
+    if src.endswith("/*"):
+        folder = root / src[:-2]
+        if not folder.is_dir():
+            return []
+        return [p for p in sorted(folder.iterdir()) if p.name not in JUNK and ".bak-" not in p.name]
+    return [root / src]
+
+
+def layer_dirs():
+    """Non-empty folders in the repo's layers/ (e.g. a submodule); an empty one isn't cloned."""
+    folder = REPO / "layers"
+    if not folder.is_dir():
+        return []
+    return [p for p in sorted(folder.iterdir()) if p.is_dir() and any(p.iterdir())]
+
+
+def roots():
+    layers = layer_dirs()
+    return [REPO, *layers, *(e for e in EXTRAS if e not in layers)]
+
+
+def layers_and_extras():
+    return roots()[1:]
+
+
+def root_of(path):
+    """The repo, layer or extra folder a source path comes from: the deepest that holds it."""
+    found = [r for r in roots() if path == r or r in path.parents]
+    return max(found, key=lambda r: len(r.parts)) if found else REPO
+
+
+def label(path):
+    """A source path for messages: relative to this repo, else with its folder."""
+    root = root_of(path)
+    rel = path.relative_to(root)
+    return str(rel) if root == REPO else f"{tilde(root)}/{rel}"
+
+
+def load_extras():
+    """Folders listed in EXTRA; stops with what to fix when a line is wrong."""
+    try:
+        lines = EXTRA.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise SystemExit(f"install: can't read {tilde(EXTRA)}: {e.strerror}.")
+    out = []
+    for lineno, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        where = f"install: {tilde(EXTRA)} line {lineno}: {line}"
+        path = Path(os.path.expanduser(line))
+        if not path.is_absolute():
+            raise SystemExit(f"{where} is not a full path. Write it as ~/FOLDER or /FOLDER.")
+        if not path.is_dir():
+            raise SystemExit(f"{where} is not a folder. Clone it there, or remove the line.")
+        path = path.resolve()
+        if path == REPO:
+            raise SystemExit(f"{where} is this repo itself. Remove the line.")
+        if path not in out:
+            out.append(path)
+    return out
+
+
+def files_under(path):
+    if path.is_file():
+        return [Path()]
+    out = []
+    for root, dirs, files in os.walk(path):
+        dirs[:] = sorted(d for d in dirs if d not in JUNK)
+        for f in sorted(files):
+            if ".bak-" not in f:
+                out.append(Path(root, f).relative_to(path))
+    return out
+
+
+# --- plan -----------------------------------------------------------------------
+
+
+class Plan:
+    def __init__(self):
+        self.steps = []  # (action, src, dest, note)
+        self.claimed = {}  # linked path -> root whose entry has it, across all rules
+
+    def add(self, action, src, dest, note=""):
+        self.steps.append((action, src, dest, note))
+
+    def count(self, action):
+        return sum(1 for s in self.steps if s[0] == action)
+
+    def risky(self):
+        return [s for s in self.steps if s[0] in ("backup", "relink", "merge-backup")]
+
+
+def plan_for(adapter, mode):
+    plan = Plan()
+    globbed = []  # folders filled by 'dir/*' links; pruned after all rules
+    for kind, src, dest, _ in adapter.rules:
+        target = adapter.target(dest)
+        if kind == "merge":
+            plan_merge(plan, src, target, mode)
+            continue
+        for source in sources(plan, kind, src, target):
+            path = target / source.name if src.endswith("/*") else target
+            if kind == "seed":
+                if not path.exists() and not path.is_symlink():
+                    plan.add("seed", source, path)
+            elif mode == "link":
+                plan_link(plan, source, path)
+            else:
+                plan_copy(plan, source, path)
+        if src.endswith("/*") and mode == "link" and target not in globbed:
+            globbed.append(target)
+    for target in globbed:
+        plan_prune(plan, target)
+    if adapter.tool == "claude":
+        plan_mcp(plan, adapter)
+    return plan
+
+
+def sources(plan, kind, src, target):
+    """The rule's sources; for a linked 'dir/*' also the extra folders'.
+
+    The first entry for a path wins, also across rules that link into the same folder.
+    """
+    if not (kind == "link" and src.endswith("/*")):
+        return entries(src)
+    out = []
+    for root in roots():
+        for source in entries(src, root):
+            path = target / source.name
+            if path in plan.claimed:
+                plan.add("clash", source, path, plan.claimed[path])
+                continue
+            plan.claimed[path] = root
+            out.append(source)
+    return out
+
+
+# --- merged JSON files -------------------------------------------------------------
+
+
+def read_json(path):
+    """A JSON object from path; stops before any change, naming the file and what to fix."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise SystemExit(f"install: can't read {label(path)}: {e.strerror}.")
+    except ValueError as e:
+        raise SystemExit(
+            f"install: {label(path)} is not valid JSON ({e}). Fix the file, then run install again."
+        )
+    if not isinstance(data, dict):
+        raise SystemExit(
+            f"install: {label(path)} must hold a JSON object {{...}}. Fix the file, then run install again."
+        )
+    return data
+
+
+def lookup(data, keys):
+    for key in keys:
+        if not isinstance(data, dict) or key not in data:
+            return None
+        data = data[key]
+    return data
+
+
+def merge_into(into, layer, keys, clashes):
+    """Merges layer into into like Claude Code merges its scopes: objects key by key,
+    lists combined without duplicates; a different plain value keeps into's, named in clashes."""
+    for key, value in layer.items():
+        here = [*keys, key]
+        if key not in into:
+            into[key] = value
+        elif isinstance(into[key], dict) and isinstance(value, dict):
+            merge_into(into[key], value, here, clashes)
+        elif isinstance(into[key], list) and isinstance(value, list):
+            into[key] = into[key] + [v for v in value if v not in into[key]]
+        elif into[key] != value:
+            clashes.append(here)
+
+
+def merged(src):
+    """(text, layer files, clashes) for a merge rule; clashes are (layer file, key path, file that keeps it)."""
+    base = REPO / src
+    data, files, seen, clashes = read_json(base), [], [base], []
+    for root in layers_and_extras():
+        layer = root / src
+        if not layer.is_file():
+            continue
+        found = []
+        merge_into(data, read_json(layer), [], found)
+        for keys in found:
+            keeper = next((f for f in seen if lookup(read_json(f), keys) is not None), base)
+            clashes.append((layer, keys, keeper))
+        files.append(layer)
+        seen.append(layer)
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n", files, clashes
+
+
+def state_copy(path):
+    """Where install keeps the last merged file it wrote to path."""
+    return STATE / "merged" / path.relative_to(HOME)
+
+
+def read_text(path):
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return None
+
+
+def plan_merge(plan, src, path, mode):
+    text, files, clashes = merged(src)
+    source = REPO / src
+    for layer, keys, keeper in clashes:
+        plan.add("key-clash", layer, path, (".".join(keys), keeper))
+    last = read_text(state_copy(path))
+    written_by_us = path.is_file() and not path.is_symlink() and read_text(path) == last
+    if not files:
+        if written_by_us:
+            plan.add("unmerge", source, path)
+        elif mode == "link":
+            plan_link(plan, source, path)
+        else:
+            plan_copy(plan, source, path)
+        return
+    if path.is_symlink() or not path.exists():
+        plan.add("merge", source, path, (text, files))
+    elif path.is_file() and read_text(path) == text:
+        plan.add("same", source, path)
+        if last != text:
+            plan.add("merge-state", source, path, (text, files))
+    elif written_by_us:
+        plan.add("merge", source, path, (text, files))
+    else:
+        plan.add("merge-backup", source, path, (text, files))
+
+
+# --- MCP servers from extra folders (Claude Code) ------------------------------------
+
+
+def claude_servers():
+    """User-scope MCP servers Claude Code has, read from ~/.claude.json; {} when unreadable."""
+    try:
+        data = json.loads((HOME / ".claude.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    return servers if isinstance(servers, dict) else {}
+
+
+def plan_mcp(plan, adapter):
+    """Adds the extra folders' servers Claude Code doesn't have; never changes one it has."""
+    base = read_json(REPO / MCP_SOURCE).get("mcpServers") or {}
+    have = claude_servers()
+    seen = {name: REPO / MCP_SOURCE for name in base}
+    skills = str(adapter.home / "skills")
+    for root in layers_and_extras():
+        source = root / MCP_SOURCE
+        if not source.is_file():
+            continue
+        servers = read_json(source).get("mcpServers")
+        if not isinstance(servers, dict):
+            raise SystemExit(
+                f'install: {label(source)} needs an "mcpServers": {{...}} object. Fix the file, then run install again.'
+            )
+        for name, spec in servers.items():
+            if not MCP_NAME.match(name) or not isinstance(spec, dict):
+                raise SystemExit(
+                    f"install: {label(source)}: server '{name}' needs a name of letters, digits, '_', '.' or '-' and a JSON object. Fix the file, then run install again."
+                )
+            if name in seen:
+                plan.add("mcp-clash", source, None, (name, seen[name]))
+                continue
+            seen[name] = source
+            spec = json.loads(json.dumps(spec).replace("{skills}", skills))
+            if name not in have:
+                plan.add("mcp-add", source, None, (name, spec))
+            elif have[name] != spec and have[name] != {**spec, "args": spec.get("args", [])}:
+                plan.add("mcp-differs", source, None, (name, spec))
+
+
+def add_mcp(name, spec):
+    cmd = ["claude", "mcp", "add-json", "--scope", "user", name, json.dumps(spec)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError:
+        raise SystemExit(
+            f"install: can't add MCP server {name}: the claude command isn't on PATH. Links and files are done; add it later with: claude mcp add-json --scope user {name} '<json>'"
+        )
+    if r.returncode != 0:
+        raise SystemExit(
+            f"install: claude couldn't add MCP server {name}: {(r.stderr or r.stdout).strip()} Links and files are done; run install again after fixing it."
+        )
+
+
+# --- Claude Code's sandbox ---------------------------------------------------------------
+
+SANDBOX_TOOLS = (("bubblewrap", "bwrap"), ("socat", "socat"))
+
+
+def sandbox_note(adapter):
+    """A warning when the settings turn Claude Code's sandbox on but Linux lacks its tools."""
+    if adapter.tool != "claude" or not sys.platform.startswith("linux"):
+        return None
+    for kind, src, dest, _ in adapter.rules:
+        if dest != "settings.json" or kind not in ("link", "merge"):
+            continue
+        settings = json.loads(merged(src)[0]) if kind == "merge" else read_json(REPO / src)
+        sandbox = settings.get("sandbox")
+        if not (isinstance(sandbox, dict) and sandbox.get("enabled") is True):
+            return None
+        missing = [pkg for pkg, cmd in SANDBOX_TOOLS if not shutil.which(cmd)]
+        if not missing:
+            return None
+        are = "is" if len(missing) == 1 else "are"
+        pkgs = " ".join(missing)
+        return (
+            f"◐ Claude Code's sandbox is on in settings.json, but {' and '.join(missing)} {are} missing, "
+            "so shell commands run without it.\n"
+            f"  Install: sudo apt install {pkgs} (Debian, Ubuntu) or sudo pacman -S {pkgs} (Arch)"
+        )
+    return None
+
+
+# --- layers inside the repo ------------------------------------------------------------
+
+
+def detached_layers():
+    """(layer, branch, clean) for each layer in layers/ that is on a detached HEAD."""
+    out = []
+    for layer in layer_dirs():
+        if not (layer / ".git").exists() or git(layer, "symbolic-ref", "-q", "HEAD") is not None:
+            continue
+        head = git(layer, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+        branch = head.split("/", 1)[1] if head and "/" in head else "main"
+        out.append((layer, branch, git(layer, "status", "--porcelain") == ""))
+    return out
+
+
+def layer_lines(fixes):
+    lines = []
+    for layer, branch, clean in fixes:
+        if clean:
+            lines.append(f"switch {tilde(layer)} from a detached HEAD to its branch {branch}")
+        else:
+            lines.append(
+                risky(
+                    f"leave {tilde(layer)} on a detached HEAD: it has uncommitted changes. Commit them on a branch: git -C {tilde(layer)} switch -c BRANCH"
+                )
+            )
+    return lines
+
+
+def switch_layers(fixes):
+    for layer, branch, clean in fixes:
+        if clean and git(layer, "switch", "--quiet", branch) is None:
+            error(
+                f"install: couldn't switch {tilde(layer)} to {branch}; it stays on a detached HEAD. Try: git -C {tilde(layer)} switch {branch}"
+            )
+
+
+def write_atomic(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def merged_changes(tools):
+    """(last merged text, path) for each merged file changed since install wrote it."""
+    out = []
+    for t in tools:
+        adapter = Adapter(t)
+        for kind, _, dest, _ in adapter.rules:
+            path = adapter.target(dest)
+            last = read_text(state_copy(path)) if kind == "merge" else None
+            changed = path.is_file() and not path.is_symlink() and read_text(path) != last
+            if last is not None and changed:
+                out.append((last, path))
+    return out
+
+
+def plan_link(plan, source, path):
+    if path.is_symlink():
+        if os.path.realpath(path) == str(source.resolve()):
+            plan.add("same", source, path)
+        else:
+            plan.add("relink", source, path, os.readlink(path))
+    elif path.exists():
+        plan.add("backup", source, path)
+    else:
+        plan.add("link", source, path)
+
+
+def plan_copy(plan, source, path):
+    if path.is_symlink():
+        plan.add("relink", source, path, os.readlink(path))
+        return
+    if source.is_dir() and path.exists() and not path.is_dir():
+        plan.add("backup", source, path)
+        return
+    for rel in files_under(source):
+        src, dst = source / rel, path / rel
+        if dst.is_symlink():
+            plan.add("relink", src, dst, os.readlink(dst))
+        elif not dst.exists():
+            plan.add("copy", src, dst)
+        elif dst.is_file() and filecmp.cmp(src, dst, shallow=False) and same_mode(src, dst):
+            plan.add("same", src, dst)
+        else:
+            plan.add("backup", src, dst)
+
+
+def same_mode(a, b):
+    return (a.stat().st_mode & 0o111) == (b.stat().st_mode & 0o111)
+
+
+def plan_prune(plan, folder):
+    """Links in folder that point into the repo at something that no longer exists.
+
+    A link the plan already replaces (e.g. with an extra folder's entry) stays.
+    """
+    if not folder.is_dir():
+        return
+    planned = {step[2] for step in plan.steps}
+    for p in sorted(folder.iterdir()):
+        if p.is_symlink() and not p.exists() and p not in planned:
+            target = Path(os.path.normpath(p.parent / os.readlink(p)))
+            if any(root in target.parents for root in roots()):
+                plan.add("prune", None, p)
+
+
+def apply(plan, mode):
+    for action, src, path, note in plan.steps:
+        if action in ("same", "clash", "key-clash", "mcp-clash", "mcp-differs"):
+            continue
+        if action == "mcp-add":
+            add_mcp(*note)
+            continue
+        if action in ("merge", "merge-backup", "merge-state"):
+            if action == "merge-backup":
+                path.rename(backup_name(path))
+            elif action == "merge" and path.is_symlink():
+                path.unlink()
+            if action != "merge-state":
+                write_atomic(path, note[0])
+            write_atomic(state_copy(path), note[0])
+            continue
+        if action == "unmerge":
+            path.unlink()
+            state_copy(path).unlink(missing_ok=True)
+            action = "link"
+        if action == "prune":
+            path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if action == "backup":
+            path.rename(backup_name(path))
+        elif action == "relink":
+            path.unlink()
+        if action == "seed" or mode == "copy":
+            if src.is_dir():
+                shutil.copytree(src, path, ignore=shutil.ignore_patterns(*JUNK, "*.bak-*"))
+            else:
+                shutil.copy2(src, path)
+        else:
+            path.symlink_to(os.path.relpath(src, path.parent))
+
+
+def backup_name(path):
+    name = path.with_name(f"{path.name}.bak-{TODAY}")
+    n = 2
+    while name.exists() or name.is_symlink():
+        name = path.with_name(f"{path.name}.bak-{TODAY}-{n}")
+        n += 1
+    return name
+
+
+def risky(line):
+    """A plan line that replaces, renames or removes something: marked, in the warning color."""
+    return f"◐ {line}"
+
+
+SHOW = 6  # names listed before "and N more"
+MORE = "\n      "  # continuation of a plan line
+
+
+def names(items):
+    shown = ", ".join(items[:SHOW])
+    return shown + (f" and {len(items) - SHOW} more" if len(items) > SHOW else "")
+
+
+def link_target(path, raw):
+    """Where a link points, for messages; says when that is gone."""
+    target = Path(os.path.normpath(path.parent / raw))
+    return tilde(target) + ("" if target.exists() else " (missing)")
+
+
+def describe(adapter, plan, mode):
+    verb = "link" if mode == "link" else "copy"
+    lines = []
+
+    def rel(path):
+        try:
+            return str(path.relative_to(adapter.home))
+        except ValueError:
+            return tilde(path)
+
+    for action, word in (("link", "link"), ("copy", "new file")):
+        by_root = {}
+        for st in plan.steps:
+            if st[0] == action:
+                by_root.setdefault(root_of(st[1]), []).append(rel(st[2]))
+        for root, items in by_root.items():
+            into = "into" if action == "link" else "from"
+            lines.append(f"add {plural(len(items), word)} {into} {tilde(root)}: {names(items)}")
+    relinks = [st for st in plan.steps if st[0] == "relink"]
+    if len(relinks) <= SHOW:
+        for st in relinks:
+            new = tilde(st[1]) if mode == "link" else f"a copy of {label(st[1])}"
+            lines.append(
+                risky(
+                    f"replace link {rel(st[2])}{MORE}now:  {link_target(st[2], st[3])}{MORE}after: {new}"
+                )
+            )
+    else:
+        old = os.path.commonpath([os.path.normpath(st[2].parent / st[3]) for st in relinks])
+        lines.append(
+            risky(
+                f"replace {plural(len(relinks), 'link')} that now point into {tilde(old)}: {names([rel(st[2]) for st in relinks])}"
+            )
+        )
+    for st in plan.steps:
+        if st[0] == "backup":
+            lines.append(
+                risky(
+                    f"rename {tilde(st[2])} to {backup_name(st[2]).name}, then {verb} the repo's file"
+                )
+            )
+    for st in plan.steps:
+        if st[0] in ("merge", "merge-backup"):
+            sources = "".join(f"{MORE}  {label(f)}" for f in [st[1], *st[3][1]])
+            merged_from = f"a file merged from:{sources}"
+            if st[0] == "merge-backup":
+                lines.append(
+                    risky(
+                        f"rename {rel(st[2])} to {backup_name(st[2]).name} (changed since the last install; 'install --diff' shows how), then write {merged_from}"
+                    )
+                )
+            elif st[2].is_symlink():
+                lines.append(
+                    risky(
+                        f"replace link {rel(st[2])}{MORE}now:  {link_target(st[2], os.readlink(st[2]))}{MORE}after: {merged_from}"
+                    )
+                )
+            else:
+                lines.append(f"write {rel(st[2])} as {merged_from}")
+        elif st[0] == "unmerge":
+            lines.append(
+                f"replace the merged {tilde(st[2])} with the repo's file: no extra folder has one now"
+            )
+        elif st[0] == "key-clash":
+            key, keeper = st[3]
+            lines.append(
+                risky(
+                    f"skip '{key}' from {label(st[1])}: {label(keeper)} sets it too, so that one stays"
+                )
+            )
+    for st in plan.steps:
+        if st[0] == "mcp-add":
+            lines.append(
+                f"add MCP server {st[3][0]} from {label(st[1])} to Claude Code's user servers"
+            )
+        elif st[0] == "mcp-differs":
+            lines.append(
+                risky(
+                    f"keep MCP server {st[3][0]} as Claude Code has it: it differs from {label(st[1])}. To take the file's: claude mcp remove --scope user {st[3][0]}, then install"
+                )
+            )
+        elif st[0] == "mcp-clash":
+            name, keeper = st[3]
+            lines.append(
+                risky(f"skip MCP server {name} from {label(st[1])}: {label(keeper)} has it too")
+            )
+    if plan.count("prune"):
+        lines.append(
+            risky(f"remove {plural(plan.count('prune'), 'link')} to files the repo no longer has")
+        )
+    for st in plan.steps:
+        if st[0] == "clash":
+            lines.append(
+                risky(
+                    f"skip {label(st[1])}: {tilde(st[3])} has {st[1].name} too, so that one stays"
+                )
+            )
+    for st in plan.steps:
+        if st[0] == "seed":
+            lines.append(f"create {tilde(st[2])} for this machine's own instructions")
+    return f"{adapter.name} ({tilde(adapter.home)})", lines
+
+
+# --- saved choice -----------------------------------------------------------------
+
+
+def load_saved():
+    try:
+        lines = CONFIG.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None, None
+    tools, mode = [], None
+    for line in lines:
+        key, _, value = line.strip().partition(" ")
+        if key == "tool":
+            tools.append(value)
+        elif key == "mode" and value in ("link", "copy"):
+            mode = value
+    return tools, mode
+
+
+def save(tools, mode):
+    CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG.with_name(CONFIG.name + ".tmp")
+    tmp.write_text(
+        f"repo {REPO}\nmode {mode}\n" + "".join(f"tool {t}\n" for t in tools),
+        encoding="utf-8",
+    )
+    tmp.replace(CONFIG)
+
+
+# --- prompts ----------------------------------------------------------------------
+
+
+def ask(question):
+    sys.stderr.write(question)
+    sys.stderr.flush()
+    line = sys.stdin.readline()
+    if not line:
+        say()
+        return None
+    return line.strip()
+
+
+def parse_selection(answer, tools):
+    """Numbers, ranges like 1-2, or tool names; returns (picked, wrong words)."""
+    picked, bad = [], []
+    for word in answer.replace(",", " ").split():
+        m = re.fullmatch(r"(\d+)-(\d+)", word)
+        if m and 1 <= int(m[1]) <= int(m[2]) <= len(tools):
+            names = tools[int(m[1]) - 1 : int(m[2])]
+        elif word.isdigit() and 1 <= int(word) <= len(tools):
+            names = [tools[int(word) - 1]]
+        elif word in tools:
+            names = [word]
+        else:
+            bad.append(word)
+            continue
+        picked += [t for t in names if t not in picked]
+    return picked, bad
+
+
+def choose(available):
+    tools = list(available)
+    rows = [Adapter(t) for t in tools]
+    width = max(len(a.name) for a in rows)
+    say("Agent tools with an adapter here:")
+    for i, a in enumerate(rows, 1):
+        where = a.found()
+        state = paint("success", f"✓ found ({where})", sys.stderr) if where else "○ not found"
+        say(f"   {i}) {a.name.ljust(width)}   {state}")
+    found = [i for i, a in enumerate(rows, 1) if a.found()]
+    example = "1 2 or 1-2" if len(tools) > 1 else "1"
+    if found:
+        nums = paint("accent", " ".join(map(str, found)), sys.stderr)
+        default = f"Enter: {nums}, the found {'one' if len(found) == 1 else 'ones'}"
+    else:
+        default = "Enter: pick at least one"
+    say()
+    while True:
+        answer = ask(f"Which do you use? Numbers or ranges, e.g. {example} ({default}): ")
+        if answer is None:
+            return None
+        if answer == "":
+            if found:
+                return [tools[i - 1] for i in found]
+            say(
+                "No tool was found on this machine, so there is no default. Type at least one number, or press Ctrl+D to cancel."
+            )
+            continue
+        picked, bad = parse_selection(answer, tools)
+        if bad:
+            are = "isn't" if len(bad) == 1 else "aren't"
+            say(f"{', '.join(bad)} {are} on the list. Type numbers from 1 to {len(tools)}.")
+            continue
+        return picked
+
+
+def confirm(question, default):
+    """Asks a yes/no question; Enter takes the default, end of input is always no."""
+    hint = (
+        f"[{paint('accent', 'Y', sys.stderr)}/n]"
+        if default
+        else f"[y/{paint('accent', 'N', sys.stderr)}]"
+    )
+    while True:
+        answer = ask(f"{question} {hint} ")
+        if answer is None:
+            return False
+        if answer == "":
+            return default
+        if answer.lower() in ("y", "yes"):
+            return True
+        if answer.lower() in ("n", "no"):
+            return False
+        say(f"Type y or n (Enter: {'y' if default else 'n'}).")
+
+
+# --- commands ---------------------------------------------------------------------
+
+
+def parse(argv):
+    p = argparse.ArgumentParser(prog="install", usage=USAGE, add_help=False)
+    p.add_argument("-h", "--help", action="store_true")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--copy", dest="mode", action="store_const", const="copy")
+    g.add_argument("--link", dest="mode", action="store_const", const="link")
+    p.add_argument("--choose", action="store_true")
+    p.add_argument("-y", "--yes", action="store_true")
+    p.add_argument("-n", "--dry-run", action="store_true")
+    p.add_argument("--no-input", action="store_true")
+    p.add_argument("--diff", action="store_true")
+    p.add_argument("--sync-back", action="store_true")
+    p.add_argument("--status", action="store_true")
+    p.add_argument("--add", action="append", default=[], metavar="SOURCE")
+    p.add_argument("tools", nargs="*", metavar="TOOL")
+    p.error = lambda msg: (_ for _ in ()).throw(UsageError(msg))
+    return p.parse_args(argv)
+
+
+def main(argv):
+    try:
+        args = parse(argv)
+    except UsageError as e:
+        error(f"install: {e}")
+        say(USAGE)
+        return 2
+    if args.help:
+        print(HELP)
+        return 0
+    available = adapters()
+    interactive = sys.stdin.isatty() and sys.stderr.isatty() and not args.no_input
+
+    for t in args.tools:
+        if t not in available:
+            error(
+                f"install: unknown tool '{t}'. Tools with an adapter here: {', '.join(available)}."
+            )
+            return 2
+
+    saved_tools, saved_mode = load_saved()
+    EXTRAS[:] = load_extras()
+    if args.status:
+        others = args.tools or args.mode or args.choose or args.dry_run or args.add
+        if others or args.diff or args.sync_back:
+            error("install: --status takes no other options.")
+            say(USAGE)
+            return 2
+        return show_status()
+    if args.diff or args.sync_back:
+        others = args.tools or args.mode or args.choose or args.dry_run or args.add
+        if others or (args.diff and args.sync_back):
+            error(
+                "install: --diff and --sync-back take no other options except --yes and --no-input."
+            )
+            say(USAGE)
+            return 2
+        if not saved_tools:
+            error("install: nothing installed yet; run 'install' first.")
+            return 1
+        tools = [t for t in saved_tools if t in available]
+        if args.diff:
+            return show_diff(tools, saved_mode)
+        return sync_back(tools, saved_mode, args, interactive)
+
+    if args.add:
+        done = add_folders(args, interactive)
+        if done is not None:
+            return done
+
+    asked = False
+    if args.tools:
+        tools = args.tools
+    elif saved_tools and not args.choose:
+        tools = [t for t in saved_tools if t in available]
+        say(
+            f"Using the tools saved from the last run: {', '.join(Adapter(t).name for t in tools)}. To choose again: install --choose"
+        )
+    elif interactive:
+        tools = choose(available)
+        asked = True
+        if not tools:
+            say("Cancelled; nothing was changed.")
+            return 1
+    else:
+        error("install: no tools chosen. Name them, e.g. 'install " + " ".join(available) + "'.")
+        return 2
+    mode = args.mode or saved_mode or "link"
+
+    plans = [(a, plan_for(a, mode)) for a in (Adapter(t) for t in tools)]
+    risky = any(p.risky() for _, p in plans)
+    fixes = detached_layers()
+    for line in layer_lines(fixes):
+        (print if args.dry_run else say)(f"Layers: {line}")
+    for a, _ in plans:
+        note = sandbox_note(a)
+        if note:
+            say(paint("warning", note, sys.stderr))
+
+    if asked or risky or args.dry_run:
+        out = print if args.dry_run else say
+        if not args.dry_run:
+            say()
+        out("Would do (dry run, nothing is changed):" if args.dry_run else "This will:")
+        for a, p in plans:
+            title, lines = describe(a, p, mode)
+            out(f"  {title}")
+            stream = sys.stdout if args.dry_run else sys.stderr
+            for line in lines or ["nothing to change"]:
+                if line.startswith("◐"):
+                    line = paint("warning", line, stream)
+                out(f"    {line}")
+        if args.dry_run:
+            return 0
+        if not args.yes:
+            if not interactive:
+                error("install: this replaces or renames files; run again with --yes to allow it.")
+                return 1
+            say()
+            if not confirm("Proceed?", default=True):
+                say("Cancelled; nothing was changed.")
+                return 1
+    elif args.dry_run:
+        print("Would do (dry run, nothing is changed): nothing; everything is up to date.")
+        return 0
+
+    global APPLYING
+    APPLYING = True
+    switch_layers(fixes)
+    for a, p in plans:
+        apply(p, mode)
+    APPLYING = False
+    save(tools, mode)
+    names = " and ".join(a.name for a, _ in plans)
+    if asked or risky:
+        print(f"Installed for {names}.")
+    else:
+        for a, p in plans:
+            lines = describe(a, p, mode)[1]
+            text = "; ".join(" ".join(line.split()) for line in lines)
+            print(f"{a.name}: {text or 'already up to date'}.")
+    if asked or args.tools or args.choose:
+        print(f"Saved your choice in {tilde(CONFIG)}; the next 'install' uses it again.")
+    return 0
+
+
+def git(root, *args, timeout=None):
+    """Runs git in root; returns its output, or None when it fails."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        r = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def repo_status(root):
+    """(in sync, what it shows, next steps) for one repo."""
+    where = tilde(root)
+    if git(root, "rev-parse", "--git-dir") is None:
+        return False, "not a git repository", [f"put {where} under git, e.g. git -C {where} init"]
+    branch = git(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    parts, steps = [], []
+    if branch is None:
+        parts.append("detached HEAD, on no branch")
+        steps.append(f"git -C {where} switch main")
+    dirty = git(root, "status", "--porcelain")
+    files = len(dirty.splitlines()) if dirty else 0
+    if files:
+        parts.append(f"{plural(files, 'uncommitted file')}")
+        steps.append(f"commit in {where}")
+    upstream = git(root, "rev-parse", "--abbrev-ref", "@{upstream}") if branch else None
+    if branch and upstream is None:
+        has_remote = bool(git(root, "remote"))
+        parts.append("no upstream branch" if has_remote else "no remote, so not backed up")
+        steps.append(
+            f"git -C {where} push -u origin {branch}" if has_remote else f"add a remote to {where}"
+        )
+    elif upstream:
+        remote = upstream.split("/", 1)[0]
+        if git(root, "fetch", "--quiet", remote, timeout=60) is None:
+            parts.append("couldn't reach the remote; as of the last fetch")
+        counts = git(root, "rev-list", "--left-right", "--count", "HEAD...@{upstream}")
+        ahead, behind = map(int, counts.split()) if counts else (0, 0)
+        if ahead:
+            parts.append(f"{plural(ahead, 'commit')} to push")
+        if behind:
+            parts.append(f"{plural(behind, 'commit')} to pull")
+        if behind:
+            steps.append(f"git -C {where} pull --ff-only")
+        if ahead:
+            steps.append(f"git -C {where} push")
+    ok = not parts
+    shown = f"{branch or 'HEAD'}, in sync" if ok else f"{branch or 'HEAD'}, {', '.join(parts)}"
+    return ok, shown, steps
+
+
+def show_status():
+    say("Fetching each repo's remote; this only updates what git knows about it.")
+    rows = [(root, *repo_status(root)) for root in roots()]
+    width = max(len(tilde(r)) for r, *_ in rows)
+    steps = []
+    for root, ok, shown, todo in rows:
+        mark = paint("success", "✓", sys.stdout) if ok else paint("warning", "◐", sys.stdout)
+        print(f"{mark} {tilde(root).ljust(width)}  {shown}")
+        steps += todo
+    if steps:
+        print("Next steps:")
+        for step in steps:
+            print(f"  {step}")
+    return 0 if not steps else 1
+
+
+def shown_url(url):
+    """A URL for messages, without a user or password."""
+    return re.sub(r"//[^/@]*@", "//", url)
+
+
+def resolve_add(source):
+    """('folder', None, path) or ('clone', url, path) for an --add SOURCE; stops when it's wrong."""
+    where = f"install: --add {shown_url(source)}"
+    path = Path(os.path.expanduser(source))
+    if path.is_dir():
+        path = path.resolve()
+        if path == REPO:
+            raise SystemExit(f"{where} is this repo itself. Name a private folder instead.")
+        return "folder", None, path
+    if path.exists():
+        raise SystemExit(f"{where} is a file. Name a folder or a git URL.")
+    if source.startswith("-") or ":" not in source:
+        raise SystemExit(f"{where} is neither a folder nor a git URL. Check the spelling.")
+    name = re.sub(r"\.git$", "", re.split(r"[/:]", source.rstrip("/"))[-1])
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        raise SystemExit(
+            f"{where}: can't tell the repo's name from the URL. Clone it yourself, then: install --add FOLDER"
+        )
+    dest = REPO.parent / name
+    if dest == REPO or (dest != HOME and HOME not in dest.parents):
+        raise SystemExit(
+            f"{where} would be cloned to {dest}, outside your home folder. Clone it yourself, then: install --add FOLDER"
+        )
+    if dest.exists() or dest.is_symlink():
+        raise SystemExit(
+            f"{where}: {tilde(dest)} already exists. If it is that repo, run: install --add {tilde(dest)}"
+        )
+    return "clone", source, dest
+
+
+def add_folders(args, interactive):
+    """Clones and lists the --add folders; returns an exit status when install should stop."""
+    adds, lines = [], []
+    for source in args.add:
+        kind, url, dest = resolve_add(source)
+        if dest in EXTRAS or any(dest == a[2] for a in adds):
+            say(f"{tilde(dest)} is already in {tilde(EXTRA)}.")
+            continue
+        adds.append((kind, url, dest))
+        if kind == "clone":
+            lines.append(f"clone {shown_url(url)} into {tilde(dest)}")
+        lines.append(f"add {tilde(dest)} to {tilde(EXTRA)}")
+    if not adds:
+        return None
+    if args.dry_run:
+        print("Would do (dry run, nothing is changed):")
+        for line in lines:
+            print(f"    {line}")
+        if any(kind == "clone" for kind, _, _ in adds):
+            print("    then install what the cloned folders hold (shown once they are cloned)")
+        EXTRAS.extend(dest for kind, _, dest in adds if kind == "folder")
+        return None
+    say("This will:")
+    for line in lines:
+        say(f"    {line}")
+    say("    then install as usual")
+    if not args.yes:
+        if not interactive:
+            error("install: --add changes your setup; run again with --yes to allow it.")
+            return 1
+        say()
+        if not confirm("Proceed?", default=True):
+            say("Cancelled; nothing was changed.")
+            return 1
+    for kind, url, dest in adds:
+        if kind == "clone":
+            r = subprocess.run(["git", "clone", "--", url, str(dest)], check=False)
+            if r.returncode != 0:
+                error(
+                    f"install: git couldn't clone {shown_url(url)}; nothing was added to {tilde(EXTRA)}. Check the URL and your access, then run install again."
+                )
+                return 1
+    EXTRA.parent.mkdir(parents=True, exist_ok=True)
+    old = read_text(EXTRA) or ""
+    if old and not old.endswith("\n"):
+        old += "\n"
+    write_atomic(EXTRA, old + "".join(f"{tilde(dest)}\n" for _, _, dest in adds))
+    EXTRAS.extend(dest for _, _, dest in adds)
+    print(f"Added {', '.join(tilde(d) for _, _, d in adds)} to {tilde(EXTRA)}.")
+    return None
+
+
+def changed_copies(tools):
+    """(repo file, installed file) for each file a copy install has changed."""
+    out = []
+    for t in tools:
+        for action, src, dst, _ in plan_for(Adapter(t), "copy").steps:
+            if action == "backup" and src is not None and dst.is_file() and src.is_file():
+                out.append((src, dst))
+    return out
+
+
+def linked_note(mode):
+    if mode == "copy":
+        return False
+    print(
+        "This is a linked install: the tool folders point into the repo, so there is nothing to compare."
+    )
+    return True
+
+
+def show_diff(tools, mode):
+    merges = merged_changes(tools)
+    for last, path in merges:
+        new = read_text(path) or ""
+        sys.stdout.writelines(
+            difflib.unified_diff(
+                last.splitlines(keepends=True),
+                new.splitlines(keepends=True),
+                "as merged by the last install",
+                tilde(path),
+            )
+        )
+    if merges:
+        say(
+            "A merged file can't be copied back: move the change into the repo's or an extra folder's file by hand."
+        )
+    if mode != "copy":
+        if not merges:
+            linked_note(mode)
+        return 1 if merges else 0
+    pairs = changed_copies(tools)
+    for src, dst in pairs:
+        old = src.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        new = dst.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+        sys.stdout.writelines(difflib.unified_diff(old, new, label(src), tilde(dst)))
+    return 1 if pairs or merges else 0
+
+
+def uncommitted(paths):
+    """Source files with uncommitted changes, per repo; None when git can't tell."""
+    out = []
+    for root in roots():
+        mine = [p for p in paths if root_of(p) == root]
+        if not mine:
+            continue
+        try:
+            r = subprocess.run(
+                ["git", "-C", str(root), "status", "--porcelain", "--", *map(str, mine)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            return None
+        prefix = "" if root == REPO else f"{tilde(root)}/"
+        out += [prefix + line[3:] for line in r.stdout.splitlines()]
+    return out
+
+
+def sync_back(tools, mode, args, interactive):
+    if linked_note(mode):
+        return 0
+    pairs = changed_copies(tools)
+    if not pairs:
+        print("Nothing to copy back: the installed files match the repo.")
+        return 0
+    dirty = uncommitted([src for src, _ in pairs])
+    say("This will copy these files back into the repo:")
+    for src, dst in pairs:
+        say(f"  {tilde(dst)} -> {label(src)}")
+    if dirty is None:
+        say(
+            "Can't tell whether these repo files have uncommitted changes (not a git repository?); they would be overwritten."
+        )
+    elif dirty:
+        say(f"These repo files have uncommitted changes, which would be lost: {', '.join(dirty)}")
+    risky = dirty is None or bool(dirty)
+    if not args.yes:
+        if not interactive:
+            if risky:
+                error(
+                    "install: this overwrites uncommitted changes; run again with --yes to allow it."
+                )
+                return 1
+        else:
+            say()
+            if not confirm("Proceed?", default=not risky):
+                say("Cancelled; nothing was changed.")
+                return 1
+    for src, dst in pairs:
+        shutil.copy2(dst, src)
+    print(
+        f"Copied back {plural(len(pairs), 'file')}. Review with 'git -C {tilde(REPO)} diff', then commit."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        say()
+        if APPLYING:
+            say("Interrupted; some links or files may be missing. Run install again to finish.")
+        else:
+            say("Interrupted; nothing was changed.")
+        sys.exit(130)

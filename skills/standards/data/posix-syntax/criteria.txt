@@ -1,0 +1,60 @@
+# POSIX.1-2024 Utility Syntax Guidelines (section 12.2): summary in own words, see SOURCE.md
+
+== posix:guideline-1 | - | Command name length
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+A command's name has 2 to 9 characters.
+
+== posix:guideline-2 | - | Command name characters
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+A command's name uses only lowercase letters and digits.
+
+== posix:guideline-3 | - | Short option names
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+Each short option is one letter or digit.
+Options made of several digits are not used.
+`-W` is left for vendor-specific options.
+
+== posix:guideline-4 | - | Option prefix
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+Every option starts with `-`.
+
+== posix:guideline-5 | - | Grouped options
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+Several options without values can share one `-` (`-abc`), and the last of them may be one that takes a value (`-abf file`).
+
+== posix:guideline-6 | - | Option and value as separate arguments
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+An option and its value are passed as two arguments (`-f file`); section 12.1 also allows them joined (`-ffile`).
+
+== posix:guideline-7 | - | No optional option values
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+An option either always takes a value or never does.
+
+== posix:guideline-8 | - | Several values for one option
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+When one option takes several values, they come as one argument, separated by commas or blanks (`-o a,b,c`).
+
+== posix:guideline-9 | - | Options before operands
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+Options come before the operands (file names and other non-option arguments).
+
+== posix:guideline-10 | - | End of options
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+The first `--` that is not an option's value ends the options; everything after it is an operand, even if it starts with `-`.
+
+== posix:guideline-11 | - | Order of options
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+The order of different options does not change the result, unless options are documented as mutually exclusive, where the later one overrides the earlier.
+A repeated option with a value is applied in the order given.
+
+== posix:guideline-12 | - | Order of operands
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+Whether the order of operands matters is decided per command, and documented.
+
+== posix:guideline-13 | - | The `-` operand
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+Where operands name files to read or write, `-` means standard input (or standard output, where it is clearly an output file).
+
+== posix:guideline-14 | - | Option-like arguments are options
+link: https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap12.html#tag_12_02
+An argument that looks like an option or a group of options by guidelines 3 to 10 is treated as one.

@@ -1,0 +1,595 @@
+#!/bin/sh
+# Starts, stops or checks a project's QA test container (rootless Podman).
+# Run in the project folder. The container name must match hooks/qa-container.py.
+# Usage: qa-container start | stop [-force] | status | check | browser-mcp
+# check lists what the test environment needs and what is missing, and changes nothing;
+# start runs the same checks first.
+# With "Kind: browser" in docs/QA.md the container holds a browser for the web tester
+# agent instead of the program (image from browser/ next to this script); browser-mcp is
+# that agent's MCP server: chrome-devtools-mcp inside the running container.
+# start also lists the open findings, the next finding ID, whether a full run is due,
+# and checks the coverage table (check-coverage, next to this script) in projects with use cases.
+# stop removes the container only once a report newer than the container is in
+# qa/reports/ (see the qa skill); -force removes it anyway, for a run stopped early.
+set -eu
+
+if [ "${1:-}" = browser-mcp ] && [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then
+    cd "$CLAUDE_PROJECT_DIR"
+fi
+root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+base=$(basename "$root" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_.-]/-/g')
+name="qa-$base"
+image="localhost/qa-$base"
+here=$(cd "$(dirname "$0")" && pwd)
+ux="$here/../ux"
+color_sh="$here/../../scripts/color.sh"
+if [ -f "$color_sh" ]; then
+    # shellcheck source=/dev/null
+    . "$color_sh"
+else
+    paint() { printf '%s' "$2"; }
+fi
+
+fail() {
+    printf '%s\n' "$(paint error "qa-container: $1" 2)" >&2
+    exit 1
+}
+
+need_podman() {
+    command -v podman >/dev/null 2>&1 ||
+        fail "Podman is not installed. Install it from your distribution, e.g. 'sudo apt install podman' or 'sudo pacman -S podman', then run this again."
+}
+
+# The network comes from the "Network:" line in docs/QA.md; anything but these is refused.
+network() {
+    net=none
+    if [ -f "$root/docs/QA.md" ]; then
+        line=$(grep -m1 -i '^- \*\*Network:\*\*' "$root/docs/QA.md" || true)
+        word=$(printf '%s' "$line" | sed 's/^- \*\*Network:\*\* *//' | awk '{print $1}' | tr -d '`.,;' | tr '[:upper:]' '[:lower:]')
+        case "$word" in
+            none | "") net=none ;;
+            pasta | slirp4netns) net=$word ;;
+            *) fail "docs/QA.md asks for network '$word'; only none, pasta or slirp4netns are allowed." ;;
+        esac
+    fi
+    printf '%s' "$net"
+}
+
+# The value of a "- **Label:** value" line in docs/QA.md, or nothing.
+qa_field() {
+    [ -f "$root/docs/QA.md" ] || return 0
+    grep -m1 -i "^- \*\*$1:\*\*" "$root/docs/QA.md" | sed 's/^- \*\*[^*]*:\*\* *//' || true
+}
+
+# The values in backticks, one per line.
+backticked() {
+    # shellcheck disable=SC2016 # literal backticks
+    printf '%s\n' "$1" | grep -o '`[^`]*`' | tr -d '`' || true
+}
+
+kind() {
+    k=$(qa_field Kind | sed 's/`//g' | awk '{print tolower($1)}' | tr -d '.,;')
+    case "$k" in
+        "" | container) echo container ;;
+        browser) echo browser ;;
+        *) fail "docs/QA.md names the test environment kind '$k'; use container or browser." ;;
+    esac
+}
+
+browser_image=localhost/qa-browser
+
+# Readiness checks: one line each, "✓" ready, "✗" a problem (with its fix), "○" a note.
+# They only read; check_browser also sets pasta_opts, allowed, test_url, auth_host and
+# secret for start_browser.
+problems=0
+ok() { printf '%s %s\n' "$(paint success ✓)" "$1"; }
+note() { printf '○ %s\n' "$1"; }
+bad() {
+    printf '%s %s\n' "$(paint error ✗)" "$1"
+    [ -z "${2:-}" ] || printf '  %s %s\n' "$(paint bold fix:)" "$2"
+    problems=$((problems + 1))
+}
+
+is_wsl() {
+    [ -n "${WSL_DISTRO_NAME:-}" ] || grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null
+}
+
+# WSL's networking mode (nat, mirrored, ...) or "unknown".
+wsl_mode() {
+    m=$(wslinfo --networking-mode 2>/dev/null | tr -d '\r' | awk '{print tolower($NF)}' || true)
+    printf '%s' "${m:-unknown}"
+}
+
+check_podman() {
+    if ! command -v podman >/dev/null 2>&1; then
+        bad "Podman is not installed." "install it from your distribution, e.g. 'sudo apt install podman' or 'sudo pacman -S podman'"
+        return 1
+    fi
+    if ! info=$(podman info --format '{{.Host.Security.Rootless}} {{.Version.Version}}' 2>/dev/null); then
+        info=$(podman info 2>&1 >/dev/null)
+        hint="see 'podman info'"
+        case "$info" in *"read-only file system"*) hint="run qa-container outside the Bash sandbox" ;; esac
+        bad "Podman doesn't run here: $(printf '%s' "$info" | tail -n 1)" "$hint"
+        return 1
+    fi
+    rootless=${info%% *}
+    version=${info#* }
+    if [ "$rootless" != true ]; then
+        bad "Podman runs as root; the test containers need rootless Podman." "run qa-container as your own user, not with sudo"
+        return 1
+    fi
+    ok "Podman $version, rootless"
+}
+
+check_wsl() {
+    is_wsl || return 0
+    case "$root" in
+        /mnt/*) bad "WSL: the project is on a Windows drive ($root); that is slow and the media folder can't be mounted reliably." "clone or move it into the Linux home, e.g. ~/$base" ;;
+        *) ok "WSL: the project is in the Linux filesystem" ;;
+    esac
+    case "$(wsl_mode)" in
+        mirrored) note "WSL networking: mirrored. A dev server inside WSL works; one on Windows may work too (not verified)." ;;
+        nat) note "WSL networking: NAT. Run the dev server inside WSL; one on Windows can't be reached from the test browser." ;;
+        *) note "WSL networking mode unknown. Run the dev server inside WSL to be sure the test browser reaches it." ;;
+    esac
+}
+
+# Which loopback families a host port listens on: "4", "6", "46" or "" (nothing).
+listen_families() {
+    ss -Hltn "sport = :$1" 2>/dev/null | awk '
+		{ a = $4; sub(/:[0-9]+$/, "", a) }
+		a == "*" || a == "[::]" { v4 = 1; v6 = 1 }
+		a ~ /^127\./ || a == "0.0.0.0" { v4 = 1 }
+		a == "[::1]" { v6 = 1 }
+		END { printf "%s%s", (v4 ? "4" : ""), (v6 ? "6" : "") }'
+}
+
+# Reports the values of a QA.md line ($1, label; $2, values) that aren't URL patterns.
+check_patterns() {
+    set -f
+    for u in $2; do
+        printf '%s\n' "$u" | grep -Eq '^[a-zA-Z]+://[^/]+(/.*)?$' ||
+            bad "docs/QA.md '$1:' has '$u', which isn't a URL pattern." "write it as scheme://host/path, e.g. \`https://sandbox.shop.example/*\`"
+    done
+    set +f
+}
+
+joined() { printf '%s' "$1" | paste -sd ' ' -; }
+
+check_urls() {
+    allowed=$(backticked "$(qa_field 'Allowed URLs')")
+    pages=$(backticked "$(qa_field Pages)")
+    blocked=$(backticked "$(qa_field 'Blocked URLs')")
+    check_patterns 'Allowed URLs' "$allowed"
+    check_patterns Pages "$pages"
+    check_patterns 'Blocked URLs' "$blocked"
+    if [ -n "$pages" ] && [ -n "$allowed" ]; then
+        bad "docs/QA.md has both 'Pages' and 'Allowed URLs'; use one of them." "keep 'Pages' and 'Blocked URLs' (pages limited, resources from anywhere but the blocked ones), or only 'Allowed URLs' (nothing else reachable)"
+    elif [ -n "$pages" ]; then
+        ok "pages the browser may open: $(joined "$pages")"
+        if [ -n "$blocked" ]; then
+            ok "never loaded: $(joined "$blocked")"
+        else
+            bad "docs/QA.md names pages but no blocked URLs, so nothing keeps the browser's requests off the live site." "add '- **Blocked URLs:**' with at least the live site, e.g. \`https://shop.example/*\`"
+        fi
+    elif [ -n "$allowed" ]; then
+        ok "allowed URLs, nothing else reachable: $(joined "$allowed")"
+    else
+        bad "docs/QA.md names no pages for the browser." "add '- **Pages:**' (the test site, e.g. \`https://sandbox.shop.example/*\`) and '- **Blocked URLs:**' (at least the live site), or '- **Allowed URLs:**' to allow nothing else at all"
+    fi
+}
+
+# "4" when every listening QA.md port is IPv4 only, "6" when IPv6 only, "mixed" or ""
+# otherwise.
+families_of_ports() {
+    v4=0
+    v6=0
+    for p in $(backticked "$(qa_field Ports)"); do
+        case "$p" in *[!0-9]*) continue ;; esac
+        case "$(listen_families "$p")" in
+            4) v4=1 ;;
+            6) v6=1 ;;
+        esac
+    done
+    if [ "$v4" = 1 ] && [ "$v6" = 1 ]; then
+        echo mixed
+    elif [ "$v4" = 1 ]; then
+        echo 4
+    elif [ "$v6" = 1 ]; then
+        echo 6
+    fi
+}
+
+# Chromium's rule for "localhost", so it uses only the address family the dev server
+# listens on: pasta forwards both, and a connection on the other one is dropped.
+resolver_rule() {
+    command -v ss >/dev/null 2>&1 || return 0
+    case "$(families_of_ports)" in
+        4) echo "MAP localhost 127.0.0.1" ;;
+        6) echo "MAP localhost [::1]" ;;
+    esac
+}
+
+check_browser() {
+    test_url=$(backticked "$(qa_field 'Test URL')" | head -n 1)
+    check_urls
+    if command -v pasta >/dev/null 2>&1; then
+        ok "pasta is installed"
+    else
+        bad "pasta is not installed; the test browser reaches your dev server through it." "install the passt package, e.g. 'sudo apt install passt' or 'sudo pacman -S passt'"
+    fi
+    pasta_opts=""
+    ports=$(backticked "$(qa_field Ports)")
+    if [ -n "$ports" ] && ! command -v ss >/dev/null 2>&1; then
+        bad "'ss' is missing; it shows which addresses your dev server listens on." "install the iproute2 package"
+        ports=""
+    fi
+    for p in $ports; do
+        case "$p" in
+            *[!0-9]*)
+                bad "docs/QA.md 'Ports:' must list port numbers in backticks; '$p' isn't one." "write e.g. \`3000\`"
+                continue
+                ;;
+        esac
+        fam=$(listen_families "$p")
+        case "$fam" in
+            4) ok "port $p: the dev server listens on 127.0.0.1" ;;
+            6) ok "port $p: the dev server listens on ::1" ;;
+            46) ok "port $p: the dev server listens on 127.0.0.1 and ::1" ;;
+            *)
+                if is_wsl && [ "$(wsl_mode)" = mirrored ]; then
+                    note "port $p: nothing listens inside WSL; if the dev server runs on Windows, the browser tries both 127.0.0.1 and ::1."
+                    fam=46
+                else
+                    bad "port $p: nothing listens on it." "start the dev server first (outside the Bash sandbox), then run this again"
+                fi
+                ;;
+        esac
+        pasta_opts="$pasta_opts,-T,$p"
+    done
+    if [ -n "$ports" ] && [ -z "$(resolver_rule)" ] && [ "$(families_of_ports)" = mixed ]; then
+        note "the ports listen on different address families; the browser tries both for 'localhost', which can drop connections."
+    fi
+    auth=$(backticked "$(qa_field Auth)")
+    auth_host=$(printf '%s\n' "$auth" | sed -n 1p)
+    secret=$(printf '%s\n' "$auth" | sed -n 2p)
+    if [ -n "$auth" ]; then
+        case "$secret" in
+            "" | *[!A-Za-z0-9_.-]*) bad "docs/QA.md 'Auth:' needs the host and the Podman secret's name, each in backticks." "write e.g. \`staging.example.com\` \`qa-staging-auth\`" ;;
+            *)
+                if podman secret exists "$secret" 2>/dev/null; then
+                    ok "basic auth: secret $secret for $auth_host"
+                else
+                    bad "the Podman secret '$secret' doesn't exist." "create it with the content 'user:password', e.g. 'podman secret create $secret FILE' or from your password manager: '... | podman secret create $secret -'"
+                fi
+                ;;
+        esac
+    fi
+    if [ "$(podman image inspect --format '{{index .Labels "qa.context"}}' "$browser_image" 2>/dev/null || true)" = "$(context_hash)" ]; then
+        ok "browser image $browser_image is up to date"
+    else
+        note "browser image $browser_image will be built at start (the first build downloads about 300 MB)"
+    fi
+}
+
+check_container() {
+    if [ -f "$root/qa/Containerfile" ]; then
+        ok "qa/Containerfile exists"
+    else
+        bad "no qa/Containerfile in $root." "add one as the test environment in docs/QA.md describes"
+    fi
+}
+
+# Runs every check for the project's kind; returns non-zero when anything is missing.
+run_checks() {
+    k=$(kind)
+    echo "Checking the test environment of $base ($k):"
+    problems=0
+    if check_podman; then
+        check_wsl
+        if [ "$k" = browser ]; then check_browser; else check_container; fi
+    fi
+    if [ "$problems" -eq 0 ]; then
+        echo "Ready."
+        return 0
+    fi
+    if [ "$problems" -eq 1 ]; then echo "1 problem; fix it, then run 'qa-container check' again."; else echo "$problems problems; fix them, then run 'qa-container check' again."; fi
+    return 1
+}
+
+# A hash of the browser image's sources (what browser/.containerignore lets in), stored as
+# an image label, so the image is only rebuilt when they change.
+context_hash() {
+    (cd "$here/browser" && find . -path ./.claude -prune -o -type f ! -name '*.bak-*' ! -name .containerignore -print |
+        LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done) |
+        sha256sum | cut -c1-16
+}
+
+start_browser() {
+    run_checks || fail "not started; fix the problems above first."
+    net="pasta${pasta_opts:+:${pasta_opts#,}}"
+    hash=$(context_hash)
+    if [ "$(podman image inspect --format '{{index .Labels "qa.context"}}' "$browser_image" 2>/dev/null || true)" != "$hash" ]; then
+        echo "Building the browser image $browser_image (the first build downloads about 300 MB) ..."
+        podman build --quiet --build-arg "QA_CONTEXT=$hash" --tag "$browser_image" "$here/browser" >/dev/null ||
+            fail "the browser image did not build; see the output above."
+    fi
+    guard "${1:-}"
+    remove
+    mkdir -p "$root/qa/reports/media"
+    podman run --detach --rm --init --name "$name" --userns keep-id \
+        --network "$net" --cap-drop all --security-opt no-new-privileges \
+        --read-only --tmpfs /tmp:rw,exec,size=2g,mode=1777 --shm-size 1g \
+        --volume "$root/qa/reports/media:/qa/out:rw" \
+        "$browser_image" sleep infinity >/dev/null || {
+        remove
+        fail "the browser container did not start; see the error above."
+    }
+    set -f
+    set --
+    for page in $pages; do set -- "$@" --page "$page"; done
+    set +f
+    if [ -n "$auth" ]; then
+        podman secret inspect --showsecret --format '{{.SecretData}}' "$secret" |
+            podman exec -i "$name" qa-browser-setup --auth "$auth_host" "$@" || setup_failed=1
+    else
+        podman exec -i "$name" qa-browser-setup "$@" </dev/null || setup_failed=1
+    fi
+    if [ -n "${setup_failed:-}" ]; then
+        remove
+        fail "the browser rules could not be prepared; the container was removed."
+    fi
+    version=$(podman exec "$name" chromium --version 2>/dev/null || true)
+    major=$(printf '%s' "$version" | grep -oE '[0-9]+' | head -n 1)
+    if [ -z "$major" ] || [ "$major" -lt 149 ]; then
+        remove
+        fail "the browser image has '${version:-no Chromium}', but limiting the browser to the allowed URLs needs Chromium 149 or newer. Refresh the image with 'podman rmi $browser_image', then start again."
+    fi
+    echo "Started the browser container $name ($version, network: $net)."
+    [ -n "$test_url" ] && echo "Test URL: $test_url"
+    [ -n "$pages" ] && echo "Pages: $(joined "$pages"); resources from anywhere except: $(joined "$blocked")"
+    [ -n "$auth" ] && echo "Basic auth: answered for $auth_host only."
+    echo "Screenshots and other files from the run go to qa/reports/media/."
+}
+
+browser_mcp() {
+    [ "$(kind)" = browser ] ||
+        fail "docs/QA.md in $root doesn't say 'Kind: browser'; the browser is only for web app tests."
+    need_podman
+    [ "$(podman container inspect --format '{{.State.Running}}' "$name" 2>/dev/null || true)" = true ] ||
+        fail "no browser container: $name isn't running. The main session starts it with qa-container start (in the qa skill's folder)."
+    allowed=$(backticked "$(qa_field 'Allowed URLs')")
+    pages=$(backticked "$(qa_field Pages)")
+    blocked=$(backticked "$(qa_field 'Blocked URLs')")
+    if [ -n "$pages" ]; then
+        [ -n "$blocked" ] || fail "docs/QA.md names pages but no blocked URLs; the browser doesn't start without them."
+        flag=--blockedUrlPattern
+        patterns=$blocked
+    else
+        [ -n "$allowed" ] || fail "docs/QA.md names no pages or allowed URLs; the browser doesn't start without them."
+        flag=--allowedUrlPattern
+        patterns=$allowed
+    fi
+    set -- --headless --isolated --executablePath /usr/bin/chromium --chromeArg=--no-sandbox \
+        --viewport 1280x720 --no-usage-statistics --no-performance-crux --redactNetworkHeaders \
+        --workspace /qa/out
+    set -f
+    old_ifs=$IFS
+    IFS='
+'
+    for pattern in $patterns; do
+        set -- "$@" "$flag" "$pattern"
+    done
+    IFS=$old_ifs
+    set +f
+    rule=$(resolver_rule)
+    [ -z "$rule" ] || set -- "$@" "--chromeArg=--host-resolver-rules=$rule"
+    set -- "$@" --chromeArg=--load-extension=/tmp/qa-ext \
+        --chromeArg=--disable-extensions-except=/tmp/qa-ext \
+        --ignoreDefaultChromeArg=--disable-extensions
+    exec podman exec -i "$name" chrome-devtools-mcp "$@"
+}
+
+remove() {
+    if podman container exists "$name" 2>/dev/null; then
+        podman rm -f -t 0 "$name" >/dev/null
+        echo "Removed the test container $name and everything in it."
+    fi
+}
+
+# A report in qa/reports/ written since the container was created, with a verdict.
+report_saved() {
+    created=$(podman container inspect --format '{{.Created.Unix}}' "$name" 2>/dev/null) || return 0
+    [ -d "$root/qa/reports" ] || return 1
+    ref=$(mktemp)
+    touch -d "@$created" "$ref"
+    found=$(find "$root/qa/reports" -name '*.md' -newer "$ref" -exec grep -il 'verdict' {} + 2>/dev/null | head -n 1)
+    rm -f "$ref"
+    [ -n "$found" ]
+}
+
+# Refuses to remove a container whose run has no saved report, unless -force.
+guard() {
+    podman container exists "$name" 2>/dev/null || return 0
+    [ "${1:-}" = -force ] && return 0
+    report_saved && return 0
+    fail "no report of this test run in qa/reports/ (a .md file with a verdict, written since the container started). Save it first (qa skill, step 4), or run 'qa-container stop -force' for a run stopped early. The container $name is still running."
+}
+
+# Lists the open findings: entries in the project's docs that link a report in
+# qa/reports/. Findings with an ID come first: bugs ("**Q-n** (severity bug,
+# decision, size)") by severity, then size; then changes ("**Q-n** (change, ...)",
+# also the older "suggestion") by size. Other entries follow as they are, without
+# the heading line of a group of ID'd findings.
+open_findings() {
+    out=$(find "$root" -maxdepth 2 -name '*.md' ! -path '*/qa/reports/*' ! -name QA.md -exec awk '
+		/^- / { inside = ($0 ~ /qa\/reports\//) }
+		/^[^ -]/ { inside = 0 }
+		inside && NF { print }
+	' {} + 2>/dev/null)
+    [ -n "$out" ] || return 0
+    ided=$(printf '%s\n' "$out" | awk '
+		match($0, /\*\*Q-[0-9]+\*\* \([^)]*\)/) {
+			t = "b"; s = 9; z = 9
+			if ($0 ~ /\*\*Q-[0-9]+\*\* \((change|suggestion)[,)]/) { t = "c"; s = 0 }
+			else if ($0 ~ /\(critical/) s = 1; else if ($0 ~ /\(major/) s = 2; else if ($0 ~ /\(minor/) s = 3; else if ($0 ~ /\(trivial/) s = 4
+			if ($0 ~ /, small\)/) z = 1; else if ($0 ~ /, medium\)/) z = 2; else if ($0 ~ /, large\)/) z = 3
+			line = $0; sub(/^ +/, "", line)
+			print t s z " " line
+		}' | sort -k1,1 -s)
+    bugs=$(printf '%s\n' "$ided" | sed -n 's/^b[0-9]* //p')
+    changes=$(printf '%s\n' "$ided" | sed -n 's/^c[0-9]* //p')
+    other=$(printf '%s\n' "$out" | awk '
+		/\*\*Q-[0-9]+\*\* \(/ { held = ""; next }
+		/^- / { if (held != "") print held; held = $0; next }
+		{ if (held != "") { print held; held = "" } print }
+		END { if (held != "") print held }')
+    if [ -n "$bugs" ]; then
+        echo "Open bugs, by severity, then size (check whether this run shows them again):"
+        printf '%s\n' "$bugs"
+    fi
+    if [ -n "$changes" ]; then
+        echo "Open change requests, by size:"
+        printf '%s\n' "$changes"
+    fi
+    if [ -n "$other" ]; then
+        echo "Other open QA findings:"
+        printf '%s\n' "$other"
+    fi
+}
+
+# Finding lines in a format the qa skill no longer uses, each with its fix.
+# open_findings still reads them.
+outdated_findings() {
+    out=$(find "$root" -maxdepth 2 -name '*.md' ! -path '*/qa/reports/*' ! -name QA.md -exec awk -v root="$root" '
+		/^- / { inside = ($0 ~ /qa\/reports\//) }
+		/^[^ -]/ { inside = 0 }
+		inside && match($0, /\*\*Q-[0-9]+\*\* \([^)]*\)/) {
+			f = substr($0, RSTART, RLENGTH)
+			match(f, /Q-[0-9]+/); id = substr(f, RSTART, RLENGTH)
+			sub(/^[^(]*\(/, "", f); sub(/\)$/, "", f)
+			split(f, p, / *, */)
+			t = p[1]; d = p[2]; msg = ""
+			if (t ~ /^(critical|major|minor|trivial)$/) msg = "write \"" t " bug\" instead of \"" t "\""
+			else if (t == "suggestion" || t == "change") {
+				if (t == "suggestion") msg = "write \"change\" instead of \"suggestion\""
+				if (d == "accept") msg = "an accepted suggestion is now a rejected change; remove the line (the reason stays in its report)"
+				else if (d ~ /^fix /) {
+					n = d; sub(/^fix /, "do ", n)
+					msg = (msg == "" ? "" : msg ", and ") "write \"" n "\" instead of \"" d "\""
+				}
+			} else if (t !~ /^(critical|major|minor|trivial) bug$/) msg = "unknown type \"" t "\"; use \"<severity> bug\" or \"change\""
+			if (msg == "") next
+			name = FILENAME
+			if (index(name, root "/") == 1) name = substr(name, length(root) + 2)
+			print "- " name ", " id ": " msg
+		}
+	' {} + 2>/dev/null)
+    [ -n "$out" ] || return 0
+    echo "Finding lines in an old format (qa skill, Triage; update them in this change):"
+    printf '%s\n' "$out"
+}
+
+# Full runs save reports named *-full-run.md; every other report is a change run.
+# From $due change runs since the last full run, a full run is due.
+due=5
+full_run_state() {
+    [ -d "$root/qa/reports" ] || return 0
+    # shellcheck disable=SC2012 # report names have no newlines
+    last=$(ls -t "$root"/qa/reports/*-full-run.md 2>/dev/null | head -n 1)
+    if [ -z "$last" ]; then
+        echo "Full run: none yet; run one (qa skill, 'Full run')."
+        return 0
+    fi
+    since=$(find "$root/qa/reports" -name '*.md' ! -name '*-full-run.md' -newer "$last" | wc -l | tr -d ' ')
+    runs="$since change runs"
+    [ "$since" -eq 1 ] && runs="1 change run"
+    if [ "$since" -ge "$due" ]; then
+        echo "Full run: due. The last one is $(basename "$last"), $runs since (due from $due)."
+    else
+        echo "Full run: last one is $(basename "$last"), $runs since (due from $due)."
+    fi
+}
+
+# The next free finding ID (Q-n) across the project's docs and reports.
+next_finding_id() {
+    n=$(grep -rhoIE 'Q-[0-9]+' "$root/docs" "$root/qa/reports" 2>/dev/null | sed 's/Q-//' | sort -n | tail -n 1)
+    echo "Next finding ID: Q-$((${n:-0} + 1))"
+}
+
+# The coverage check, for projects with docs/USECASES.md and a Coverage section in
+# docs/QA.md (qa-template.md); it only warns.
+coverage() {
+    [ -f "$root/docs/USECASES.md" ] || return 0
+    grep -q '^## Coverage' "$root/docs/QA.md" 2>/dev/null || return 0
+    (cd "$root" && "$here/check-coverage") || true
+}
+
+case "${1:-}" in
+    start)
+        need_podman
+        if [ "$(kind)" = browser ]; then
+            start_browser "${2:-}"
+            open_findings
+            outdated_findings
+            next_finding_id
+            full_run_state
+            coverage
+            exit 0
+        fi
+        [ -f "$root/qa/Containerfile" ] || fail "no qa/Containerfile in $root; see the test environment in docs/QA.md."
+        net=$(network)
+        ignore=""
+        [ -f "$root/qa/containerignore" ] && ignore="--ignorefile $root/qa/containerignore"
+        echo "Building the test image $image from the current code ..."
+        # shellcheck disable=SC2086 # $ignore is either empty or two words
+        podman build --quiet --tag "$image" --file "$root/qa/Containerfile" $ignore "$root" >/dev/null ||
+            fail "the test image did not build; see the output above."
+        guard "${2:-}"
+        remove
+        mount=""
+        [ -d "$ux" ] && mount="--volume $ux:/qa/ux:ro"
+        [ -f "$here/finding-types.md" ] && mount="$mount --volume $here/finding-types.md:/qa/finding-types.md:ro"
+        [ -f "$here/tester-report.md" ] && mount="$mount --volume $here/tester-report.md:/qa/tester-report.md:ro"
+        # shellcheck disable=SC2086 # $mount is zero to six words
+        podman run --detach --rm --init --name "$name" \
+            --network "$net" --cap-drop all --security-opt no-new-privileges \
+            --read-only --tmpfs /work:rw,exec,size=4g,mode=1777 --tmpfs /tmp:rw,exec \
+            $mount "$image" sleep infinity >/dev/null ||
+            fail "the test container did not start."
+        if ! podman exec --workdir /work "$name" /qa/setup; then
+            remove
+            fail "the test setup (/qa/setup) failed; the container was removed."
+        fi
+        echo "Started the test container $name (network: $net)."
+        open_findings
+        outdated_findings
+        next_finding_id
+        full_run_state
+        coverage
+        ;;
+    stop)
+        need_podman
+        case "${2:-}" in "" | -force) ;; *) fail "unknown option ${2}; use 'qa-container stop' or 'qa-container stop -force'." ;; esac
+        guard "${2:-}"
+        remove
+        ;;
+    browser-mcp)
+        browser_mcp
+        ;;
+    check)
+        run_checks
+        ;;
+    status)
+        need_podman
+        if [ "$(podman container inspect --format '{{.State.Running}}' "$name" 2>/dev/null || true)" = true ]; then
+            echo "$name: running"
+        else
+            echo "$name: not running"
+        fi
+        ;;
+    *)
+        echo "Usage: qa-container start | stop [-force] | status | check | browser-mcp (run in the project folder)" >&2
+        exit 2
+        ;;
+esac

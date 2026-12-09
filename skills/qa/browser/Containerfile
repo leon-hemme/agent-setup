@@ -1,0 +1,20 @@
+# Browser for the web tester: Chromium and chrome-devtools-mcp, no project code.
+# Built and started by qa-container for projects whose docs/QA.md says "Kind: browser".
+FROM docker.io/library/archlinux:latest
+
+RUN pacman -Syu --noconfirm --needed chromium nodejs npm ttf-liberation noto-fonts \
+    && rm -rf /var/cache/pacman/pkg/*
+
+RUN npm install --global --prefix /usr/local chrome-devtools-mcp@1.15.0 \
+    && npm cache clean --force
+
+COPY extension /opt/qa/extension
+COPY patterns.js /opt/qa/patterns.js
+COPY browser-setup /usr/local/bin/qa-browser-setup
+
+ENV HOME=/tmp
+WORKDIR /tmp
+
+# Image fingerprint (set by qa-container)
+ARG QA_CONTEXT=
+LABEL qa.context=${QA_CONTEXT}

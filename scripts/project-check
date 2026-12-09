@@ -1,0 +1,38 @@
+#!/bin/sh
+# Checks the project in the current folder: standards profile (docs/STANDARDS.md), docs/QA.md
+# sections and installed proof tools. Prints one note per problem.
+# Used by the Claude SessionStart hook; also usable from git hooks and CI.
+# Exit: 0 nothing to note, 1 notes printed.
+
+base=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+check=$base/scripts/doc-check
+[ -x "$check" ] || exit 0
+
+first_line() {
+    printf '%s\n' "$1" | head -n 1 | sed -e 's/^✓ //' -e 's/^✗ //' -e 's/ Template text:$//'
+}
+
+notes=""
+out=$("$check" docs/STANDARDS.md "$base/skills/standards/standards-template.md" 2>/dev/null)
+case $? in
+    3) notes="- docs/STANDARDS.md doesn't exist: before planning the first change, propose a standards profile (standards skill, 'Project profile')." ;;
+    1) notes="- $(first_line "$out") Propose them before planning (standards skill, 'Project profile')." ;;
+esac
+
+out=$("$check" docs/QA.md "$base/skills/qa/qa-template.md" 2>/dev/null)
+if [ $? -eq 1 ]; then
+    qa="- $(first_line "$out") Propose them at the start of the next change (qa skill)."
+    notes=${notes:+$notes
+}$qa
+fi
+
+out=$("$base/skills/standards/standards" tools 2>/dev/null)
+if [ $? -eq 1 ] && first_line "$out" | grep -q 'missing on this machine'; then
+    tools="- $(first_line "$out") At the start of the next change, offer the install; 'standards tools' prints the install lines (standards skill, 'Proof tools')."
+    notes=${notes:+$notes
+}$tools
+fi
+
+[ -n "$notes" ] || exit 0
+printf '%s\n' "$notes"
+exit 1

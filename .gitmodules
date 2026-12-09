@@ -1,0 +1,5 @@
+[submodule "layers/personal"]
+	path = layers/personal
+	url = git@github.com:leon-hemme/agent-setup-personal.git
+	branch = main
+	ignore = all

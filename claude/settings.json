@@ -1,0 +1,89 @@
+{
+  "agentPushNotifEnabled": true,
+  "inputNeededNotifEnabled": true,
+  "model": "opusplan",
+  "respondToBashCommands": false,
+  "permissions": {
+    "deny": [
+      "Bash(gh auth token *)",
+      "Read(~/.ssh/**)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.password-store/**)",
+      "Read(~/.local/share/keyrings/**)",
+      "Read(~/.local/share/atuin/key)",
+      "Read(~/.config/Bitwarden/**)",
+      "Read(~/.mozilla/**)",
+      "Read(~/.config/chromium/**)",
+      "Read(~/.config/google-chrome/**)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "allowUnsandboxedCommands": false,
+    "excludedCommands": ["podman *", "gh *"],
+    "filesystem": {
+      "denyRead": [
+        "~/.ssh",
+        "~/.gnupg",
+        "~/.password-store",
+        "~/.local/share/keyrings",
+        "~/.local/share/atuin/key",
+        "~/.config/Bitwarden",
+        "~/.mozilla",
+        "~/.config/chromium",
+        "~/.config/google-chrome"
+      ]
+    }
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/doc-check-notice.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/global-setup-guard.py\""
+          },
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/standards-gate.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/standards-gate.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/format-on-edit.py\"",
+            "timeout": 40
+          }
+        ]
+      }
+    ]
+  }
+}

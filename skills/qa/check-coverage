@@ -1,0 +1,86 @@
+#!/bin/sh
+# Checks the coverage table in docs/QA.md against docs/USECASES.md and the test
+# cases in docs/QA.md: every use case has a row, every test case is used, no
+# row or reference points at an ID that doesn't exist, no ID appears twice,
+# every row has a risk (high, medium, low).
+# Generic (the format of qa-template.md, "Coverage"); run in the project folder.
+# qa-container start runs it in projects that have both files. Exit 1 on problems.
+set -eu
+color_sh="$(dirname -- "$0")/../../scripts/color.sh"
+if [ -f "$color_sh" ]; then
+    # shellcheck source=/dev/null
+    . "$color_sh"
+else
+    paint() { printf '%s' "$2"; }
+fi
+
+uc_file=docs/USECASES.md
+qa_file=docs/QA.md
+for f in "$uc_file" "$qa_file"; do
+    [ -f "$f" ] || {
+        {
+            paint error "check-coverage: $f not found; run this in the project folder." 2
+            echo
+        } >&2
+        exit 2
+    }
+done
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# Defined IDs: list items that start with the bold ID.
+grep -oE '^- \*\*UC-[0-9]+' "$uc_file" | sed 's/^- \*\*//' >"$tmp/uc_all"
+sed -n '/^## Test cases/,/^## /p' "$qa_file" | grep -oE '^- \*\*TC-[0-9]+' | sed 's/^- \*\*//' >"$tmp/tc_all"
+# The coverage table: rows that start with a use case ID.
+sed -n '/^## Coverage/,/^## /p' "$qa_file" | grep -E '^\| *UC-[0-9]+' >"$tmp/rows" || true
+sed -E 's/^\| *(UC-[0-9]+).*/\1/' "$tmp/rows" >"$tmp/row_uc"
+grep -oE 'TC-[0-9]+' "$tmp/rows" | sort -u >"$tmp/row_tc" || true
+
+problems=0
+warn() {
+    paint error "✗ Coverage: $1"
+    echo
+    problems=$((problems + 1))
+}
+
+for kind in uc_all tc_all row_uc; do
+    for id in $(sort "$tmp/$kind" | uniq -d); do
+        case $kind in
+            uc_all) warn "$id is defined twice in $uc_file." ;;
+            tc_all) warn "$id is defined twice in $qa_file (Test cases)." ;;
+            row_uc) warn "$id has two rows in the coverage table." ;;
+        esac
+    done
+done
+sort -u "$tmp/uc_all" >"$tmp/uc"
+sort -u "$tmp/tc_all" >"$tmp/tc"
+sort -u "$tmp/row_uc" >"$tmp/ruc"
+
+for id in $(comm -23 "$tmp/uc" "$tmp/ruc"); do warn "$id has no row in the coverage table in $qa_file."; done
+for id in $(comm -13 "$tmp/uc" "$tmp/ruc"); do warn "the coverage table has a row for $id, which $uc_file doesn't define."; done
+for id in $(comm -23 "$tmp/tc" "$tmp/row_tc"); do warn "$id is not in the coverage table; add it to the use cases it tests."; done
+for id in $(comm -13 "$tmp/tc" "$tmp/row_tc"); do warn "the coverage table names $id, which the test cases don't define."; done
+while IFS= read -r row; do
+    cell=$(printf '%s\n' "$row" | awk -F'|' '{ gsub(/^ +| +$/, "", $3); print $3 }')
+    id=$(printf '%s\n' "$row" | sed -E 's/^\| *(UC-[0-9]+).*/\1/')
+    [ -n "$cell" ] || warn "$id has an empty row; name its test cases, \"not testable here: reason\" or \"not covered yet\"."
+    risk=$(printf '%s\n' "$row" | awk -F'|' '{ gsub(/^ +| +$/, "", $4); print $4 }')
+    case $risk in
+        high | medium | low) ;;
+        *) warn "$id has no risk (high, medium or low) in the coverage table." ;;
+    esac
+done <"$tmp/rows"
+
+ucs=$(wc -l <"$tmp/uc" | tr -d ' ')
+tcs=$(wc -l <"$tmp/tc" | tr -d ' ')
+[ "$ucs" -eq 1 ] && ucn="1 use case" || ucn="$ucs use cases"
+[ "$tcs" -eq 1 ] && tcn="1 test case" || tcn="$tcs test cases"
+if [ "$problems" -eq 0 ]; then
+    paint success "✓ Coverage: complete ($ucn, $tcn)."
+    echo
+    exit 0
+fi
+[ "$problems" -eq 1 ] && pn="1 problem" || pn="$problems problems"
+echo "$(paint error "Coverage: $pn.") Fix the coverage table in $qa_file (qa skill, Plan)."
+exit 1

@@ -1,0 +1,1006 @@
+#!/usr/bin/env python3
+"""Looks up criteria in the local copies of standards (data/), and builds those copies.
+
+Usage:
+  standards list                       sources, versions, entry counts
+  standards find [-s SOURCE] WORD...   entries containing every word
+  standards show ID...                 full entries
+  standards update SOURCE              fetch the latest version, normalize, write data/SOURCE/
+  standards rebuild SOURCE             normalize the pinned version again (raw files from the cache)
+  standards tools                      proof tools in the project's docs/STANDARDS.md that are missing
+
+Sources are defined in sources.toml next to this script. Raw downloads are kept in
+$XDG_CACHE_HOME/standards (default ~/.cache/standards), outside git.
+"""
+
+import csv
+import hashlib
+import html
+import html.parser
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+import urllib.request
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE / "data"
+SOURCES = HERE / "sources.toml"
+USER_AGENT = "standards-extract/1"
+sys.path.insert(0, str(HERE.parent.parent / "scripts"))
+try:
+    from color import paint
+except ImportError:
+
+    def paint(role, text, stream=None):
+        return text
+
+
+def fail(msg, code=1):
+    print(paint("error", f"standards: {msg}", sys.stderr), file=sys.stderr)
+    sys.exit(code)
+
+
+def load_sources():
+    with open(SOURCES, "rb") as f:
+        return tomllib.load(f)
+
+
+def cache_root():
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    if not base or not os.path.isabs(base):
+        base = os.path.join(os.path.expanduser("~"), ".cache")
+    return Path(base) / "standards"
+
+
+# ---------- waiting feedback ----------
+
+
+class Wait:
+    """Spinner with elapsed time on a terminal; one plain line otherwise."""
+
+    FRAMES = "|/-\\"
+
+    def __init__(self, what):
+        self.what = what
+        self.live = sys.stderr.isatty() and os.environ.get("TERM", "") not in ("", "dumb")
+        self.stop = threading.Event()
+
+    def __enter__(self):
+        self.start = time.monotonic()
+        if self.live:
+            self.thread = threading.Thread(target=self.spin, daemon=True)
+            self.thread.start()
+        else:
+            print(f"fetching {self.what}", file=sys.stderr)
+        return self
+
+    def spin(self):
+        i = 0
+        while not self.stop.wait(0.1):
+            secs = time.monotonic() - self.start
+            print(
+                f"\r{paint('info', self.FRAMES[i % 4], sys.stderr)} fetching {self.what} ({secs:.0f} s)\033[K",
+                end="",
+                file=sys.stderr,
+                flush=True,
+            )
+            i += 1
+
+    def __exit__(self, kind, *_):
+        if self.live:
+            self.stop.set()
+            self.thread.join()
+            print("\r\033[K", end="", file=sys.stderr)
+        if kind is None:
+            print(f"fetched {self.what} ({time.monotonic() - self.start:.1f} s)", file=sys.stderr)
+        return False
+
+
+def fetch(url, what):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with Wait(what), urllib.request.urlopen(req, timeout=60) as r:
+            return r.read()
+    except OSError as e:
+        fail(f"could not fetch {url}: {e}. Check the network and run the command again.")
+
+
+def github_head(repo):
+    data = json.loads(
+        fetch(f"https://api.github.com/repos/{repo}/commits?per_page=1", f"latest commit of {repo}")
+    )
+    return data[0]["sha"], data[0]["commit"]["committer"]["date"][:10]
+
+
+# ---------- text helpers ----------
+
+
+class Text(html.parser.HTMLParser):
+    """HTML to plain text: blocks become lines, list items get '- '."""
+
+    BLOCK = frozenset(
+        {
+            "p",
+            "div",
+            "section",
+            "li",
+            "dt",
+            "dd",
+            "br",
+            "tr",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "ul",
+            "ol",
+            "dl",
+            "table",
+            "details",
+            "summary",
+        }
+    )
+    SKIP = frozenset({"script", "style"})
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out = []
+        self.skip = 0
+        self.lists = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip += 1
+        elif tag == "li":
+            self.out.append("\n" + NEST * max(self.lists - 1, 0) + "- ")
+        elif tag in self.BLOCK:
+            self.lists += tag in ("ul", "ol")
+            self.out.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP:
+            self.skip -= 1
+        elif tag in self.BLOCK:
+            self.lists -= tag in ("ul", "ol") and self.lists > 0
+            self.out.append("\n")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(re.sub(r"\s+", " ", data))
+
+    def text(self):
+        return "".join(self.out)
+
+
+def html_to_lines(fragment):
+    p = Text()
+    p.feed(fragment)
+    return tidy(p.text())
+
+
+NEST = "\x00"
+SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z(\"'])")
+
+
+def tidy(text):
+    """One sentence per line, so a changed sentence shows as one changed line in git."""
+    lines = []
+    for raw in text.replace(" ", " ").splitlines():
+        depth = len(raw) - len(raw.lstrip(NEST))
+        line = re.sub(r"\s+", " ", raw.lstrip(NEST)).strip()
+        if not line or line == "-":
+            continue
+        indent = "  " * depth
+        prefix = ""
+        if line.startswith("- "):
+            prefix, line = "- ", line[2:]
+        parts = SENTENCE.split(line)
+        lines.append(indent + prefix + parts[0])
+        lines.extend(indent + ("  " if prefix else "") + p for p in parts[1:])
+    return lines
+
+
+def slug(text, words=8):
+    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return "-".join(s.split("-")[:words])
+
+
+def entry(eid, level, title, link, body):
+    head = f"== {eid} | {level or '-'} | {title}"
+    return "\n".join([head, f"link: {link}", *body]) + "\n"
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+# ---------- reading data/ ----------
+
+
+def read_entries(source):
+    path = DATA / source / "criteria.txt"
+    if not path.exists():
+        return []
+    out = []
+    for block in path.read_text(encoding="utf-8").split("\n== ")[1:]:
+        head, _, body = block.partition("\n")
+        eid, level, title = (x.strip() for x in head.split(" | ", 2))
+        out.append(
+            {"id": eid, "level": level, "title": title, "body": body.rstrip(), "source": source}
+        )
+    return out
+
+
+def source_version(source):
+    path = DATA / source / "SOURCE.md"
+    if not path.exists():
+        return None
+    m = re.search(r"^- Version: (.+)$", path.read_text(encoding="utf-8"), re.MULTILINE)
+    return m.group(1).strip() if m else None
+
+
+# ---------- normalizers ----------
+
+
+def build_wcag2ict(cfg, raw):
+    wcag = json.loads(raw["wcag.json"])
+    note = raw["note.html"].decode("utf-8")
+
+    sections = {}
+    for m in re.finditer(r'<section\b[^>]*\bid="(applying-sc-(\d+)-(\d+)-(\d+)-[^"]*)"', note):
+        sid, num = m.group(1), ".".join(m.group(2, 3, 4))
+        if sid.endswith("-documents"):
+            continue
+        depth, end = 0, None
+        for t in re.finditer(r"<(/?)section\b", note[m.start() :]):
+            depth += -1 if t.group(1) else 1
+            if depth == 0:
+                end = m.start() + t.end()
+                break
+        frag = note[m.start() : end]
+        frag = re.sub(r"<h\d\b.*?</h\d>", "", frag, count=1, flags=re.DOTALL)
+        sections.setdefault(num, []).extend(html_to_lines(frag))
+
+    # wcag.json lists 4.1.1 twice (2.1 wording and the 2.2 "obsolete" note); the later one wins
+    criteria = {}
+    for principle in wcag["principles"]:
+        for guideline in principle["guidelines"]:
+            for sc in guideline["successcriteria"]:
+                criteria[sc["num"]] = sc
+
+    entries = []
+    for sc in criteria.values():
+        body = html_to_lines(sc["content"])
+        guidance = sections.get(sc["num"])
+        if guidance:
+            body += ["wcag2ict (non-web software):", *guidance]
+        else:
+            body += [
+                (
+                    "wcag2ict (non-web software): no guidance for this criterion "
+                    "(level AAA criteria are only commented on in general)."
+                )
+            ]
+        entries.append(
+            entry(
+                f"wcag:{sc['num']}",
+                sc["level"],
+                sc["handle"],
+                f"https://www.w3.org/TR/WCAG22/#{sc['id']}",
+                body,
+            )
+        )
+
+    m = re.search(r'<section\b[^>]*\bid="(text-command-line-terminal[^"]*)"', note)
+    if m:
+        depth, end = 0, None
+        for t in re.finditer(r"<(/?)section\b", note[m.start() :]):
+            depth += -1 if t.group(1) else 1
+            if depth == 0:
+                end = m.start() + t.end()
+                break
+        frag = re.sub(r"<h\d\b.*?</h\d>", "", note[m.start() : end], count=1, flags=re.DOTALL)
+        entries.insert(
+            0,
+            entry(
+                "wcag2ict:terminal-applications",
+                "-",
+                "Text / command-line / terminal applications and interfaces",
+                f"{cfg['home']}#{m.group(1)}",
+                html_to_lines(frag),
+            ),
+        )
+    if not sections:
+        fail(
+            "found no per-criterion sections in the WCAG2ICT note; its page structure "
+            "has changed. Adjust build_wcag2ict in the standards script."
+        )
+    return entries
+
+
+def build_clig(cfg, raw):
+    text = raw["clig.md"].decode("utf-8").replace("&nbsp;", " ")
+    entries, part = [], None
+    blocks = re.split(r"^(#{2,3}) (.+?)\s*$", text, flags=re.MULTILINE)
+    for i in range(1, len(blocks), 3):
+        level, heading, body = blocks[i], blocks[i + 1], blocks[i + 2]
+        m = re.match(r"(.*?)\s*\{#([^}]+)\}$", heading)
+        title, anchor = (m.group(1), m.group(2)) if m else (heading, slug(heading))
+        if level == "##":
+            part = title
+            continue
+        if part not in ("Philosophy", "Guidelines"):
+            continue
+        link = f"https://clig.dev/#{anchor}"
+        items = re.split(r"^\*\*(.+?)\*\*\s*$|^\*\*(.+?)\*\*\s*(?=\S)", body, flags=re.MULTILINE)
+        intro = tidy(items[0])
+        if part == "Philosophy" or len(items) == 1:
+            entries.append(entry(f"clig:{anchor}", "-", f"{part}: {title}", link, tidy(body)))
+            continue
+        if intro:
+            entries.append(entry(f"clig:{anchor}", "-", f"{title} (introduction)", link, intro))
+        for j in range(1, len(items), 3):
+            lead = (items[j] or items[j + 1]).strip()
+            entries.append(
+                entry(
+                    f"clig:{anchor}/{slug(lead)}", "-", f"{title}: {lead}", link, tidy(items[j + 2])
+                )
+            )
+    if len(entries) < 20:
+        fail(
+            "found too few guidelines in clig.dev; its structure has changed. "
+            "Adjust build_clig in the standards script."
+        )
+    return entries
+
+
+def mitre_list(field, key):
+    out = []
+    for item in field.split("::"):
+        if not item:
+            continue
+        parts = dict(re.findall(r"([A-Z ]+):(.*?)(?=:[A-Z ]+:|$)", item))
+        desc = parts.get(key, "").strip()
+        if desc:
+            phase = parts.get("PHASE", "").strip()
+            out += tidy(f"- ({phase}) {desc}" if phase else f"- {desc}")
+    return out
+
+
+def cwe_rows(raw_zip):
+    z = zipfile.ZipFile(io.BytesIO(raw_zip))
+    with z.open(z.namelist()[0]) as f:
+        return {r["CWE-ID"]: r for r in csv.DictReader(io.TextIOWrapper(f, encoding="utf-8"))}
+
+
+def build_cwe(cfg, raw):
+    top = cwe_rows(raw["top25.csv.zip"])
+    full = cwe_rows(raw["all.csv.zip"])
+    entries = []
+    if len(top) != 25:
+        fail(f"the Top 25 view {cfg['top25_view']} has {len(top)} entries, not 25; check it.")
+    wanted = [(int(i), f"Top 25 ({cfg['top25_year']})") for i in sorted(top, key=int)]
+    wanted += [(i, "selected (not in the Top 25)") for i in cfg["extra"] if str(i) not in top]
+    for num, why in wanted:
+        row = top.get(str(num)) or full.get(str(num))
+        if row is None:
+            fail(f"CWE-{num} is not in the downloaded data. Check the lists in sources.toml.")
+        if why.startswith("Top") and str(num) not in top:
+            fail(
+                f"CWE-{num} is not in the Top 25 view {cfg['top25_view']}. "
+                "Move it to 'extra' in sources.toml or remove it."
+            )
+        body = [f"list: {why}"]
+        terms = re.findall(r"TERM:([^:]+)", row.get("Alternate Terms") or "")
+        if terms:
+            body.append("also known as: " + ", ".join(t.strip() for t in terms))
+        body += tidy(row["Description"])
+        if row["Extended Description"]:
+            body += tidy(row["Extended Description"])
+        mitigations = mitre_list(row["Potential Mitigations"], "DESCRIPTION")
+        if mitigations:
+            body += ["mitigations:", *mitigations]
+        entries.append(
+            entry(
+                f"cwe:CWE-{num}",
+                row["Weakness Abstraction"],
+                row["Name"],
+                f"https://cwe.mitre.org/data/definitions/{num}.html",
+                body,
+            )
+        )
+    return entries
+
+
+# ---------- fetching per source ----------
+
+
+def get_wcag2ict(cfg):
+    sha, _date = github_head(cfg["repo"])
+    page = fetch(cfg["home"], "WCAG2ICT note (latest)").decode("utf-8")
+    m = re.search(
+        r'This version:.*?href="(https://www\.w3\.org/TR/\d{4}/NOTE-[^"]+)"', page, re.DOTALL
+    )
+    if not m:
+        fail("could not find the dated version of the WCAG2ICT note on its page.")
+    dated = m.group(1).rstrip("/") + "/"
+    urls = {
+        "wcag.json": f"https://raw.githubusercontent.com/{cfg['repo']}/{sha}/{cfg['json_path']}",
+        "note.html": dated,
+    }
+    version = (
+        f"note {dated.rsplit('-', 1)[-1].rstrip('/')}; wcag.json from {cfg['repo']}@{sha[:12]}"
+    )
+    return version, urls
+
+
+def get_clig(cfg):
+    sha, date = github_head(cfg["repo"])
+    urls = {"clig.md": f"https://raw.githubusercontent.com/{cfg['repo']}/{sha}/{cfg['path']}"}
+    return f"{cfg['repo']}@{sha[:12]} ({date})", urls
+
+
+def get_cwe(cfg):
+    page = fetch("https://cwe.mitre.org/data/downloads.html", "CWE downloads page").decode("utf-8")
+    m = re.search(r"CWE List Version ([0-9.]+)", html.unescape(re.sub(r"<[^>]+>", " ", page)))
+    if not m:
+        fail("could not find the CWE list version on the downloads page.")
+    urls = {
+        "top25.csv.zip": f"https://cwe.mitre.org/data/csv/{cfg['top25_view']}.csv.zip",
+        "all.csv.zip": "https://cwe.mitre.org/data/csv/1000.csv.zip",
+    }
+    return f"CWE {m.group(1)}, Top 25 {cfg['top25_year']} (view {cfg['top25_view']})", urls
+
+
+def github_license(repo):
+    return f"https://api.github.com/repos/{repo}/license"
+
+
+def get_asvs(cfg):
+    repo, tag = cfg["repo"], cfg["tag"]
+    urls = {
+        "asvs.json": f"https://raw.githubusercontent.com/{repo}/{tag}/{cfg['path']}",
+        "license.json": github_license(repo),
+    }
+    return f"{repo}@{tag}", urls
+
+
+def get_aria_apg(cfg):
+    repo = cfg["repo"]
+    sha, date = github_head(repo)
+    tree = json.loads(
+        fetch(f"https://api.github.com/repos/{repo}/git/trees/{sha}?recursive=1", "APG file list")
+    )
+    pattern = re.compile(r"^content/patterns/([a-z0-9-]+)/\1-pattern\.html$")
+    urls = {}
+    for item in tree.get("tree", []):
+        m = pattern.match(item.get("path", ""))
+        if m:
+            urls[f"pattern-{m.group(1)}.html"] = (
+                f"https://raw.githubusercontent.com/{repo}/{sha}/{item['path']}"
+            )
+    if not urls:
+        fail("found no pattern pages in the APG repository; its layout has changed.")
+    urls["license.json"] = github_license(repo)
+    return f"{repo}@{sha[:12]} ({date})", urls
+
+
+def build_asvs(cfg, raw):
+    reqs = json.loads(raw["asvs.json"]).get("requirements") or []
+    if len(reqs) < 100 or "req_id" not in reqs[0]:
+        fail("the ASVS file doesn't have the expected requirement list; adjust build_asvs.")
+    tag = cfg["tag"]
+    link = f"https://github.com/{cfg['repo']}/tree/{tag}"
+    entries = []
+    for r in reqs:
+        num = r["req_id"].lstrip("Vv")
+        body = [
+            f"chapter: {r['chapter_id']} {r['chapter_name']}",
+            f"section: {r['section_id']} {r['section_name']}",
+            *tidy(r["req_description"]),
+        ]
+        entries.append(entry(f"asvs:{tag}-{num}", f"L{r['L']}", r["section_name"], link, body))
+    return entries
+
+
+def section_html(page, sid):
+    """The <section id=sid> element of page, nested sections included, or None."""
+    m = re.search(rf'<section\b[^>]*\bid="{re.escape(sid)}"', page)
+    if not m:
+        return None
+    depth = 0
+    for t in re.finditer(r"<(/?)section\b", page[m.start() :]):
+        depth += -1 if t.group(1) else 1
+        if depth == 0:
+            frag = page[m.start() : m.start() + t.end()]
+            return re.sub(r"<h2\b.*?</h2>", "", frag, count=1, flags=re.DOTALL)
+    return None
+
+
+APG_PARTS = (
+    ("about", "", "about"),
+    ("keyboard_interaction", "/keyboard", "keyboard interaction"),
+    ("roles_states_properties", "/roles", "roles, states and properties"),
+)
+
+
+def build_aria_apg(cfg, raw):
+    entries = []
+    for fname in sorted(raw):
+        m = re.fullmatch(r"pattern-(.+)\.html", fname)
+        if not m:
+            continue
+        name, page = m.group(1), raw[fname].decode("utf-8")
+        h1 = re.search(r"<h1\b[^>]*>(.*?)</h1>", page, re.DOTALL)
+        title = html.unescape(re.sub(r"<[^>]+>", "", h1.group(1))).strip() if h1 else name
+        base = f"https://www.w3.org/WAI/ARIA/apg/patterns/{name}/"
+        for sid, suffix, label in APG_PARTS:
+            frag = section_html(page, sid)
+            if frag:
+                entries.append(
+                    entry(f"apg:{name}{suffix}", "-", f"{title}: {label}", f"{base}#{sid}",
+                          html_to_lines(frag))
+                )  # fmt: skip
+    if len(entries) < 40:
+        fail(
+            "found too few APG pattern sections; the page layout has changed. Adjust build_aria_apg."
+        )
+    return entries
+
+
+BUILDERS = {
+    "wcag2ict": (get_wcag2ict, build_wcag2ict),
+    "clig": (get_clig, build_clig),
+    "cwe": (get_cwe, build_cwe),
+    "asvs": (get_asvs, build_asvs),
+    "aria-apg": (get_aria_apg, build_aria_apg),
+}
+
+
+# ---------- writing data/ ----------
+
+NOTICES = {
+    "wcag2ict": "Contains text from WCAG 2.2 and from Guidance on Applying WCAG 2 to Non-Web "
+    "Information and Communications Technologies (WCAG2ICT). "
+    "Copyright World Wide Web Consortium. "
+    "Used under the W3C Document License: "
+    "https://www.w3.org/Consortium/Legal/copyright-documents . "
+    "Only W3C text is in criteria.txt; the lines 'link:' and 'wcag2ict (non-web "
+    "software):' are labels added by this extract.",
+    "clig": "Adapted from the Command Line Interface Guidelines (https://clig.dev/) by "
+    "Aanand Prasad, Ben Firshman, Carl Tashian and Eva Parish, licensed under CC BY-SA 4.0 "
+    "(https://creativecommons.org/licenses/by-sa/4.0/). Changes: split into one entry "
+    "per guideline, one sentence per line. This extract is licensed under CC BY-SA 4.0.",
+    "cwe": "Copyright (c) 2006-2026, The MITRE Corporation. CWE, CWSS, CWRAF, and the CWE logo "
+    "are trademarks of The MITRE Corporation. License: The MITRE Corporation grants a "
+    "non-exclusive, royalty-free license to use CWE for research, development, and "
+    "commercial purposes. Any copy made for such purposes is authorized on the condition "
+    "that MITRE's copyright designation and this license are reproduced in any such copy. "
+    "Full terms: https://cwe.mitre.org/about/termsofuse.html",
+    "asvs": "Adapted from the OWASP Application Security Verification Standard "
+    "(https://github.com/OWASP/ASVS) by the OWASP Foundation and the ASVS project, licensed "
+    "under CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/). Changes: one entry "
+    "per requirement with its chapter and section, one sentence per line. This extract is "
+    "licensed under CC BY-SA 4.0.",
+    "aria-apg": "Contains text from the WAI-ARIA Authoring Practices Guide "
+    "(https://www.w3.org/WAI/ARIA/apg/). Copyright World Wide Web Consortium. Used under the "
+    "W3C Software and Document License: https://www.w3.org/Consortium/Legal/copyright-software . "
+    "Changes: for each pattern, its 'About', 'Keyboard Interaction' and 'WAI-ARIA Roles, "
+    "States, and Properties' sections as separate entries, examples left out, one sentence per "
+    "line. The 'link:' lines are labels added by this extract.",
+}
+
+
+def write_source(name, cfg, version, checksums, entries):
+    out = DATA / name
+    out.mkdir(parents=True, exist_ok=True)
+    files = "\n".join(f"  - {f}: sha256 {c}" for f, c in sorted(checksums.items()))
+    (out / "SOURCE.md").write_text(
+        f"# {cfg['name']}\n\n"
+        f"- Source: {cfg['home']}\n"
+        f"- Version: {version}\n"
+        f"- Raw files:\n{files}\n"
+        f"- License: {cfg['license']} ({cfg['license_url']})\n\n"
+        f"{NOTICES[name]}\n\n"
+        "This folder is an adapted extract, made by the `standards` script; "
+        "edit the script, not this folder.\n",
+        encoding="utf-8",
+    )
+    (out / "criteria.txt").write_text(
+        f"# {cfg['name']}: normalized extract, see SOURCE.md\n\n" + "\n".join(entries),
+        encoding="utf-8",
+    )
+
+
+def diff_summary(old, new):
+    o = {e["id"]: e for e in old}
+    n = {e["id"]: e for e in new}
+    added = len(n.keys() - o.keys())
+    removed = len(o.keys() - n.keys())
+    changed = sum(
+        1
+        for k in n.keys() & o.keys()
+        if n[k]["body"] != o[k]["body"] or n[k]["title"] != o[k]["title"]
+    )
+    return added, changed, removed
+
+
+def entries_text(n):
+    return "1 entry" if n == 1 else f"{n} entries"
+
+
+def produce(name, cfg, version, urls, from_cache):
+    cache = cache_root() / name / slug(version, 30)
+    raw, checksums = {}, {}
+    for fname, url in urls.items():
+        path = cache / fname
+        if path.exists():
+            raw[fname] = path.read_bytes()
+        elif from_cache and not url:
+            fail(
+                f"raw files of {name} {version} are not in the cache ({cache}). "
+                f"Run 'standards update {name}' to move to the latest version."
+            )
+        else:
+            raw[fname] = fetch(url, f"{name}: {fname}")
+            cache.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw[fname])
+        checksums[fname] = sha256(raw[fname])
+    if not from_cache:
+        (cache / "VERSION").write_text(version + "\n", encoding="utf-8")
+
+    old = read_entries(name)
+    old_version = source_version(name)
+    entries = BUILDERS[name][1](cfg, raw)
+    write_source(name, cfg, version, checksums, entries)
+    added, changed, removed = diff_summary(old, read_entries(name))
+    print(f"{name}: {old_version or 'none'} -> {version}")
+    print(f"{entries_text(len(entries))}: {added} added, {changed} changed, {removed} removed")
+    if old_version and old_version != version and not (added or changed or removed):
+        print(
+            "The raw files changed but no entry did: either an editorial change, or the "
+            "normalizer misses something. Compare the raw files before committing."
+        )
+    print(f"Raw files kept in {cache}")
+    print(f"Review before committing: git status and git diff -- {DATA / name}")
+
+
+# ---------- commands ----------
+
+
+def is_draft(cfg):
+    return cfg.get("status") == "draft"
+
+
+def draft_fail(name, cfg):
+    fail(
+        f"{name} is a draft source, not built: there is nothing to search or cite. "
+        f"Building it needs a license check first ({cfg['license']}).",
+        2,
+    )
+
+
+def cmd_list(sources):
+    for name, cfg in sources.items():
+        if is_draft(cfg):
+            continue
+        version = cfg.get("version") if cfg["kind"] == "summary" else source_version(name)
+        count = len(read_entries(name))
+        print(
+            f"{name:<22} {cfg['area']:<16} tier {cfg['tier']}  {cfg['kind']:<8} "
+            f"{entries_text(count):<12} {version or 'not built yet'}"
+        )
+    drafts = [(n, c) for n, c in sources.items() if is_draft(c)]
+    if drafts:
+        print("\nDrafts (planned, not built; never cite):")
+        for name, cfg in drafts:
+            print(f"{name:<22} {cfg['area']:<16} tier {cfg['tier']}  license {cfg['license']}")
+
+
+def cmd_find(sources, args):
+    only = None
+    if args[:1] == ["-s"]:
+        if len(args) < 2:
+            fail("-s needs a source name, e.g. 'standards find -s cwe path'.", 2)
+        only, args = args[1], args[2:]
+        if only not in sources:
+            fail(f"unknown source '{only}'. Known: {', '.join(sources)}.", 2)
+        if is_draft(sources[only]):
+            draft_fail(only, sources[only])
+    if not args:
+        fail("find needs at least one word, e.g. 'standards find keyboard'.", 2)
+    words = [w.lower() for w in args]
+    hits = 0
+    for name, cfg in sources.items():
+        if (only and name != only) or is_draft(cfg):
+            continue
+        for e in read_entries(name):
+            hay = f"{e['id']} {e['title']} {e['body']}".lower()
+            if all(w in hay for w in words):
+                print(f"{e['id']}  [{e['level']}]  {e['title']}")
+                hits += 1
+    if not hits:
+        fail(f"no entry contains all of: {' '.join(args)}. Try fewer or other words.")
+
+
+def cmd_show(sources, ids):
+    if not ids:
+        fail("show needs an ID, e.g. 'standards show wcag:2.1.1'.", 2)
+    all_entries = [
+        e for name, cfg in sources.items() if not is_draft(cfg) for e in read_entries(name)
+    ]
+    missing = []
+    for want in ids:
+        matches = [e for e in all_entries if e["id"] == want or e["id"].split(":", 1)[-1] == want]
+        if not matches:
+            missing.append(want)
+        for e in matches:
+            cfg = sources[e["source"]]
+            version = cfg.get("version") or source_version(e["source"])
+            print(f"{e['id']}  [{e['level']}]  {e['title']}")
+            print(e["body"])
+            print(f"source: {cfg['name']}, {version}\n")
+    if missing:
+        fail(f"no entry with ID {', '.join(missing)}. Find IDs with 'standards find WORD'.")
+
+
+def cmd_update(sources, args, rebuild=False):
+    if len(args) != 1:
+        fail(
+            f"{'rebuild' if rebuild else 'update'} needs one source name, "
+            f"e.g. 'standards update clig'.",
+            2,
+        )
+    name = args[0]
+    if name not in sources:
+        fail(f"unknown source '{name}'. Known: {', '.join(sources)}.", 2)
+    cfg = sources[name]
+    if is_draft(cfg):
+        draft_fail(name, cfg)
+    if cfg["kind"] == "summary":
+        fail(
+            f"{name} is a summary in own words; edit data/{name}/criteria.txt by hand "
+            f"after reading {cfg['home']}.",
+            2,
+        )
+    if not rebuild:
+        version, urls = BUILDERS[name][0](cfg)
+        produce(name, cfg, version, urls, from_cache=False)
+        return
+    version = source_version(name)
+    if version:
+        cache = cache_root() / name / slug(version, 30)
+    else:
+        # never built: the newest download, kept by an update whose normalizing failed
+        fetched = sorted(
+            (p for p in (cache_root() / name).glob("*/VERSION")), key=lambda p: p.stat().st_mtime
+        )
+        if not fetched:
+            fail(f"{name} has not been downloaded yet. Run 'standards update {name}'.")
+        cache = fetched[-1].parent
+        version = (cache / "VERSION").read_text(encoding="utf-8").strip()
+    if not cache.is_dir():
+        fail(
+            f"raw files of {name} {version} are not in the cache ({cache}). "
+            f"Run 'standards update {name}' to move to the latest version."
+        )
+    urls = {p.name: "" for p in cache.iterdir() if p.name != "VERSION"}
+    produce(name, cfg, version, urls, from_cache=True)
+
+
+DOC_CHECK = HERE.parent.parent / "scripts" / "doc-check"
+TEMPLATE = HERE / "standards-template.md"
+
+
+def in_project():
+    """A git repository, or a folder with its own CLAUDE.md (same rule as the hooks)."""
+    try:
+        subprocess.run(["git", "rev-parse", "--show-toplevel"], check=True, capture_output=True)
+        return True
+    except (OSError, subprocess.CalledProcessError):
+        return os.path.isfile("CLAUDE.md")
+
+
+def profile_note():
+    """doc-check owns the document checks; only point to it when the profile is incomplete."""
+    if not in_project():
+        print(
+            "note: not in a project folder; use the profile of the project the work is for "
+            "(standards skill, 'Project profile').",
+            file=sys.stderr,
+        )
+        return
+    try:
+        rc = subprocess.run(
+            [str(DOC_CHECK), "docs/STANDARDS.md", str(TEMPLATE)], check=False, capture_output=True
+        ).returncode
+    except OSError:
+        return
+    if rc in (1, 3):
+        what = "has no docs/STANDARDS.md" if rc == 3 else "has an incomplete docs/STANDARDS.md"
+        print(
+            f"note: this project {what}; see the standards skill, 'Project profile'.",
+            file=sys.stderr,
+        )
+
+
+TOOL_LINE = re.compile(r"^- `([^`]+)`:")
+INSTALL = re.compile(r"\bInstall:\s*(.+?)\s*$")
+SECTION = re.compile(
+    r"^##[ \t]+Proof tools[ \t]*\n(.*?)(?=^##[ \t]|\Z)", re.MULTILINE | re.DOTALL | re.IGNORECASE
+)
+EXTRA_BIN = ("~/go/bin", "~/.local/bin", "~/.cargo/bin")
+RETIRED = ("Effective Go", "Go Code Review Comments", "PEP 8")
+
+
+def retired_notes(text):
+    """Notes for sources a profile still names that are no longer sources."""
+    notes = []
+    for name in RETIRED:
+        if name in text:
+            notes.append(
+                f"docs/STANDARDS.md names {name}, which is no longer a source: language style "
+                "is proven by the language's tools under 'Proof tools' (standards skill). "
+                "Fix: remove that line from 'Applies', with the user's OK."
+            )
+    for line in text.splitlines():
+        if "terminal tools selection" in line and not re.search(r"CWE-\d+", line):
+            notes.append(
+                "docs/STANDARDS.md names the CWE 'terminal tools selection', which no longer "
+                "exists: the CWE source holds the whole Top 25, and each profile names the IDs "
+                "that apply (e.g. cwe:CWE-22 for paths, cwe:CWE-78 for commands). "
+                "Fix: name the IDs in that line, with the user's OK."
+            )
+    return notes
+
+
+def project_root():
+    """The git top level, else the current folder."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        return Path(out)
+    except (OSError, subprocess.CalledProcessError):
+        return Path.cwd()
+
+
+def proof_tools(text):
+    """(name, program, install text or None) for each tool line under '## Proof tools'."""
+    section = SECTION.search(text)
+    tools = []
+    for line in section.group(1).splitlines() if section else []:
+        m = TOOL_LINE.match(line)
+        if not m or not m.group(1).strip():
+            continue
+        name = m.group(1).strip()
+        install = INSTALL.search(line)
+        tools.append((name, name.split()[0], install.group(1) if install else None))
+    return tools
+
+
+def executable(path):
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def locate(program, root):
+    """(path, on PATH) of an installed program, or (None, False). Never runs it.
+
+    A program given as a path counts as found where it is; '~' is expanded and a relative
+    path is taken from the project root.
+    """
+    if "/" in program or program.startswith("~"):
+        path = Path(program).expanduser()
+        path = path if path.is_absolute() else root / path
+        return (str(path), True) if executable(path) else (None, False)
+    path = shutil.which(program)
+    if path:
+        return path, True
+    local = root / "node_modules" / ".bin" / program
+    if executable(local):
+        return str(local), True
+    for folder in EXTRA_BIN:
+        candidate = Path(folder).expanduser() / program
+        if executable(candidate):
+            return str(candidate), False
+    return None, False
+
+
+def cmd_tools(args):
+    if args:
+        fail("tools takes no arguments; run it in the project folder.", 2)
+    root = project_root()
+    profile = root / "docs" / "STANDARDS.md"
+    if not profile.is_file():
+        fail(
+            "this project has no docs/STANDARDS.md. "
+            "Propose one first (standards skill, 'Project profile').",
+            3,
+        )
+    try:
+        text = profile.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        fail(f"can't read docs/STANDARDS.md ({e}). Save it as readable UTF-8 text.", 4)
+    for note in retired_notes(text):
+        print(note)
+    tools = proof_tools(text)
+    if not tools:
+        print("docs/STANDARDS.md lists no proof tools in the form '- `name`: ...'.")
+        return
+    missing, off_path = [], []
+    for name, program, install in tools:
+        path, on_path = locate(program, root)
+        if path is None:
+            missing.append((name, install))
+        elif not on_path:
+            off_path.append(f"{name}: found at {path}, which isn't on PATH; run it by that path.")
+    if not missing:
+        if len(tools) == 1:
+            print("The 1 proof tool in docs/STANDARDS.md is installed.")
+        else:
+            print(f"All {len(tools)} proof tools in docs/STANDARDS.md are installed.")
+        print("\n".join(off_path), end="\n" if off_path else "")
+        return
+    names = ", ".join(name for name, _ in missing)
+    if len(missing) == 1:
+        print(f"1 proof tool is missing on this machine: {names}.")
+    else:
+        print(f"{len(missing)} proof tools are missing on this machine: {names}.")
+    for name, install in missing:
+        how = f"install: {install}" if install else "docs/STANDARDS.md has no install line"
+        print(f"  {name}: not found; {how}")
+    print("\n".join(off_path), end="\n" if off_path else "")
+    print(
+        "The criteria a missing tool proves count as 'not proven by tool' until it is installed. "
+        "Offer the install; it needs the user's yes."
+    )
+    sys.exit(1)
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return
+    cmd, args = argv[0], argv[1:]
+    if cmd == "tools":
+        cmd_tools(args)
+        return
+    sources = load_sources()
+    if cmd == "list":
+        cmd_list(sources)
+    elif cmd == "find":
+        profile_note()
+        cmd_find(sources, args)
+    elif cmd == "show":
+        profile_note()
+        cmd_show(sources, args)
+    elif cmd == "update":
+        cmd_update(sources, args)
+    elif cmd == "rebuild":
+        cmd_update(sources, args, rebuild=True)
+    else:
+        fail(f"unknown command '{cmd}'. Run 'standards --help' for the commands.", 2)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except KeyboardInterrupt:
+        print(
+            "\nstandards: stopped. Check 'git status' for a half-written data folder.",
+            file=sys.stderr,
+        )
+        sys.exit(130)
+    except BrokenPipeError:
+        sys.exit(0)

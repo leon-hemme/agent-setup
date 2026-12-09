@@ -1,0 +1,76 @@
+#!/bin/sh
+# Checks a project document against its template; shared by the skills that own templates.
+# Run in the project folder; DOC is relative to the project root (git top level, else the folder).
+# Usage: doc-check DOC TEMPLATE          missing file or sections, with their template text
+#        doc-check DOC TEMPLATE SECTION  print one section of DOC
+# Required sections are the template's "## " headings, except optional ones
+# ("optional" in the heading, or a first line starting with "Optional").
+# Exit: 0 fine, 1 section(s) missing, 2 usage, 3 DOC doesn't exist.
+set -eu
+color_sh="$(dirname -- "$0")/color.sh"
+if [ -f "$color_sh" ]; then
+    # shellcheck source=/dev/null
+    . "$color_sh"
+else
+    paint() { printf '%s' "$2"; }
+fi
+
+if [ $# -lt 2 ] || [ $# -gt 3 ]; then
+    echo "Usage: doc-check DOC TEMPLATE [SECTION], e.g. 'doc-check docs/QA.md skills/qa/qa-template.md'" >&2
+    exit 2
+fi
+root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+doc=$1
+tpl=$2
+[ -f "$tpl" ] || {
+    {
+        paint error "doc-check: template $tpl not found." 2
+        echo
+    } >&2
+    exit 2
+}
+
+required() {
+    awk '
+	/^## / { if (h != "" && !o) print h; h = substr($0, 4); o = (h ~ /optional/); first = 1; next }
+	first && NF { if ($0 ~ /^Optional/) o = 1; first = 0 }
+	END { if (h != "" && !o) print h }
+	' "$tpl"
+}
+
+section() {
+    awk -v n="$1" '/^## / { p = (substr($0, 4) == n) } p' "$2"
+}
+
+if [ ! -f "$root/$doc" ]; then
+    paint error "✗ $doc doesn't exist in this project."
+    echo
+    exit 3
+fi
+
+if [ $# -eq 3 ]; then
+    out=$(section "$3" "$root/$doc")
+    if [ -z "$out" ]; then
+        paint error "✗ $doc has no '## $3' section."
+        echo
+        exit 1
+    fi
+    printf '%s\n' "$out"
+    exit 0
+fi
+
+missing=$(required | while IFS= read -r name; do
+    grep -qx "## $name" "$root/$doc" || printf '%s\n' "$name"
+done)
+if [ -z "$missing" ]; then
+    paint success "✓ $doc has every section of its template."
+    echo
+    exit 0
+fi
+list=$(printf '%s' "$missing" | paste -sd, - | sed 's/,/, /g')
+echo "$(paint error "✗ $doc is missing these sections: $list.") Template text:"
+echo
+printf '%s\n' "$missing" | while IFS= read -r name; do
+    section "$name" "$tpl"
+done
+exit 1

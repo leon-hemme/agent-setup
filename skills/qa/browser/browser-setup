@@ -1,0 +1,37 @@
+#!/bin/sh
+# Runs inside the browser container at start (qa-container): writes the extension's
+# config.json with the test pages and, with --auth, basic auth for one host from the
+# secret on standard input (content "user:password").
+# Usage: qa-browser-setup [--auth HOST] [--page PATTERN]... [< SECRET]
+# The credentials go only into /tmp/qa-ext/config.json, readable by the browser.
+set -eu
+
+umask 077
+rm -rf /tmp/qa-ext
+cp -R /opt/qa/extension /tmp/qa-ext
+node -e '
+const fs = require("fs");
+const { patternRegex } = require("/opt/qa/patterns.js");
+const args = process.argv.slice(1);
+const config = { pages: [] };
+let authHost = null;
+for (let i = 0; i < args.length; i += 2) {
+  if (args[i] === "--auth") authHost = args[i + 1];
+  else if (args[i] === "--page") config.pages.push(patternRegex(args[i + 1]));
+  else {
+    console.error("Usage: qa-browser-setup [--auth HOST] [--page PATTERN]... [< SECRET]");
+    process.exit(2);
+  }
+}
+if (authHost) {
+  const raw = fs.readFileSync(0, "utf8").replace(/\r?\n$/, "");
+  const i = raw.indexOf(":");
+  if (i < 1) {
+    console.error("qa-browser-setup: the secret must hold \"user:password\".");
+    process.exit(1);
+  }
+  config.auth = { host: authHost, user: raw.slice(0, i), pass: raw.slice(i + 1) };
+}
+fs.writeFileSync("/tmp/qa-ext/config.json", JSON.stringify(config));
+' -- "$@"
+echo "Browser rules prepared."
