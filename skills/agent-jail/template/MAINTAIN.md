@@ -1,6 +1,6 @@
 # Maintaining agent-jail
 
-Day-to-day upkeep: rotating secrets, adding an API, moving an existing project in, onboarding a colleague, handling a leak, updating the images. Setup is in [README.md](README.md). Commands run in the project's config folder; with Podman use `podman compose`.
+Day-to-day upkeep: rotating secrets, adding an API, moving an existing project in, onboarding a colleague, handling a leak, updating the images, removing a project. Setup is in [README.md](README.md). Commands run in the project's config folder; with Podman use `podman compose`.
 
 ## Rotate a secret
 Every secret gets an expiry date at its provider, 90 days by default, and the same date in `info_unencrypted.expires`.
@@ -68,3 +68,11 @@ Every version is pinned, so builds are repeatable; Claude Code's own updater is 
 | Claude Code, Copilot CLI | `CLAUDE_CODE_VERSION`, `COPILOT_CLI_VERSION` in `images/cell/Dockerfile` |
 
 After a change: `docker compose build`, `docker compose up -d`, then `docker compose exec cell jail-verify`. When changing the template itself, also run `test/selftest`.
+
+Each rebuild leaves the old images behind without a name. `docker image prune` removes them; it removes every unnamed image that no container uses, from all projects, and asks before it does.
+
+## Remove a project
+1. Push everything you want to keep: the next step deletes the `workspace` volume.
+2. In its config folder: `docker compose --profile ssh down -v` stops the containers and deletes the project's volumes.
+3. `docker image rm PROJECT-cell:local` deletes its `cell` image. Keep `agent-jail-warden:local` while other projects use it.
+4. Revoke the project's tokens at their providers, then delete the config folder. Your age key stays in `AGE_KEY_DIR` for your other projects.
