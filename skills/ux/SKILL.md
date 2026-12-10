@@ -44,6 +44,14 @@ Everything people see, read or do, accessibility included. WCAG applies to termi
 - Screen readers read the terminal as a stream of lines: offer line-based output (a status command, `--plain`) next to full-screen views; tables stay simple, borders optional.
 - Machine-readable output (`--json`) where it helps, without hurting the human output.
 
+## Diagrams in docs
+- A flow, a decision or a structure that takes more than a few sentences to follow gets a Mermaid diagram in the Markdown: it stays text, diffs well, and GitHub and GitLab render it.
+- The text before it tells the same in words, so nothing is only in the diagram. (`wcag:1.1.1`)
+- Flows read top to bottom: paths merge forward instead of looping back; leave out a loop the text already covers.
+- Short labels, at most about 18 characters per line (Mermaid wraps longer ones itself); details go into the text.
+- Meaning in words (edge labels such as "yes", a word like "(hook)"), never by color or shape alone; no custom colors, so the viewer's theme applies. (`wcag:1.4.1`)
+- Render it and look at it before calling it done: `mmdc -i FILE.md -o NAME.png` (mermaid-cli) writes one image per diagram in the file. Where a sandbox keeps its browser from starting, give the user the command and read the images afterwards.
+
 ## How to check
 - **Contrast:** relative luminance L = 0.2126 R + 0.7152 G + 0.0722 B, each channel c (0-1) linearized as c/12.92 if c <= 0.04045 else ((c+0.055)/1.055)^2.4; ratio = (L1+0.05)/(L2+0.05). For ANSI 256 colors, convert the index to RGB first. Check both light and dark palettes. For a whole scheme, `colors check SCHEME` (in this skill's folder) does this for every role.
 - **No color alone:** render without color (`NO_COLOR=1`, or the UI library's ASCII profile) and check that every status still has its word or mark.
