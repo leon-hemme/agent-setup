@@ -1,0 +1,49 @@
+# What the cell may reach, and which secret the warden adds where. Holds no secret values.
+# Secret names refer to entries in secrets.sops.yaml. After a change: compose restart warden
+
+# Hosts the cell may reach through the proxy (warden:8080). Default port 443.
+# "example.com" is only that host; "*.example.com" is any subdomain of it.
+allow:
+  - api.anthropic.com
+  - claude.ai
+  - platform.claude.com
+  - statsig.anthropic.com
+  - api.githubcopilot.com
+  - "*.githubcopilot.com"
+  - "*.individual.githubcopilot.com"
+  - api.github.com
+  - registry.npmjs.org
+  # - pypi.org
+  # - files.pythonhosted.org
+  # - host: github.com
+  #   ports: [443, 22]
+
+# Base-URL routes: code in the cell calls http://warden:PORT, the warden calls UPSTREAM with these headers.
+# {secret:NAME} is the value; {basic:NAME} is base64 of a "user:password" value (HTTP basic auth).
+routes:
+  - name: github_git
+    port: 8101
+    upstream: https://github.com
+    headers:
+      Authorization: "Basic {basic:github_git}"
+  # - name: example_api
+  #   port: 8102
+  #   upstream: https://api.example.com
+  #   headers:
+  #     Authorization: "Bearer {secret:example_api}"
+
+# Placeholders, for clients whose URL can't be changed: the cell uses PLACEHOLDER, the warden
+# replaces it with the secret only in HTTPS requests to HOST. New value: compose run --rm tools placeholder
+placeholders: []
+  # - host: api.example.com
+  #   placeholder: PLACEHOLDER-0123456789abcdef01234567
+  #   secret: example_api
+
+# SSH keys held by the ssh-agent service (compose --profile ssh up -d), each limited to hosts.
+# known_hosts: the host keys, e.g. from the provider's docs. Allow the host on port 22 above too.
+# ssh:
+#   known_hosts: |
+#     github.com ssh-ed25519 AAAA...
+#   keys:
+#     - secret: deploy_key
+#       hosts: [github.com]
