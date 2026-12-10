@@ -1,0 +1,22 @@
+# Selftest only: adds a local HTTPS echo upstream; used by test/selftest with dummy secrets.
+services:
+  upstream:
+    image: agent-jail-warden:local
+    entrypoint: ["python3", "/test/echo.py"]
+    user: "0"
+    init: true
+    volumes:
+      - ./test:/test:ro
+      - .:/out
+    networks:
+      outside:
+        aliases: [upstream, other]
+    healthcheck:
+      test: ["CMD", "test", "-s", "/out/upstream-ca.pem"]
+      interval: 1s
+      retries: 30
+
+  warden:
+    depends_on:
+      upstream:
+        condition: service_healthy

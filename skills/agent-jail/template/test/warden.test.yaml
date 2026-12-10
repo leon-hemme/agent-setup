@@ -1,0 +1,28 @@
+# Selftest only: routes and a placeholder pointing at the local echo upstream.
+allow:
+  - host: upstream
+    ports: [8443]
+  - host: other
+    ports: [8443]
+  - api.anthropic.com
+routes:
+  - name: git
+    port: 8101
+    upstream: https://upstream:8443
+    headers:
+      Authorization: "Basic {basic:test_git}"
+  - name: api
+    port: 8102
+    upstream: https://upstream:8443
+    headers:
+      Authorization: "Bearer {secret:test_api}"
+placeholders:
+  - host: upstream
+    placeholder: PLACEHOLDER-selftest-0123456789
+    secret: test_placeholder
+ssh:
+  known_hosts: |
+    __KNOWN_HOSTS__
+  keys:
+    - secret: test_ssh
+      hosts: [upstream]

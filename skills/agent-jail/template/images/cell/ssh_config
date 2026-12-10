@@ -1,0 +1,4 @@
+# SSH leaves the cell only through the warden (CONNECT); the host and port must be in its allow list.
+Host *
+    ProxyCommand nc -X connect -x warden:8080 %h %p
+    IdentityAgent /ssh/agent.sock

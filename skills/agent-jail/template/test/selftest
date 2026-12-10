@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Selftest for agent-jail with dummy secrets and a local echo upstream; no real secret is used.
+
+Usage: test/selftest [--keep]   (run from anywhere; needs docker compose or podman compose)
+  --keep   leave the test project running and print its folder, for debugging
+
+Builds the images, starts a throwaway project, then checks from outside the cell that the warden adds
+the dummy secrets upstream while no form of them appears anywhere in the cell, and runs jail-verify inside.
+Exit: 0 all passed, 1 a check failed, 2 the test could not run.
+"""
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+
+TEMPLATE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR") and os.environ.get("TERM") != "dumb"
+FAILS = []
+
+
+def paint(code, text):
+    return f"\033[{code}m{text}\033[0m" if COLOR else text
+
+
+def check(ok, text, detail=""):
+    print(f"{paint('32', '✓ pass') if ok else paint('31', '✗ FAIL')}  {text}")
+    if not ok:
+        FAILS.append(text)
+        if detail:
+            print(f"        {detail}")
+
+
+def compose_cmd():
+    if os.environ.get("JAIL_COMPOSE"):
+        return os.environ["JAIL_COMPOSE"].split()
+    for cmd in (["docker", "compose"], ["podman", "compose"]):
+        if (
+            shutil.which(cmd[0])
+            and subprocess.run([*cmd, "version"], capture_output=True, check=False).returncode == 0
+        ):
+            return cmd
+    print("error: neither 'docker compose' nor 'podman compose' works here.", file=sys.stderr)
+    print("Install Docker Compose, or set JAIL_COMPOSE to your compose command.", file=sys.stderr)
+    sys.exit(2)
+
+
+class Project:
+    def __init__(self, folder, base):
+        self.folder = folder
+        self.base = [
+            *base,
+            "-f",
+            "compose.yaml",
+            "-f",
+            "test/compose.test.yaml",
+            "--profile",
+            "ssh",
+        ]
+
+    def run(self, *args, stdin=None, check=True, quiet=True):
+        done = subprocess.run(
+            [*self.base, *args],
+            cwd=self.folder,
+            input=stdin,
+            capture_output=quiet,
+            text=True,
+            check=False,
+        )
+        if check and done.returncode != 0:
+            print(
+                f"error: compose {' '.join(args[:3])} failed:\n{(done.stderr or '')[-2000:]}",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+        return done
+
+    def cell(self, *cmd, root=False, stdin=None):
+        user = ["-u", "0"] if root else []
+        return self.run("exec", "-T", *user, "cell", *cmd, stdin=stdin, check=False)
+
+
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def setup(base):
+    tmp = tempfile.mkdtemp(prefix="agent-jail-selftest-")
+    cfg = os.path.join(tmp, "config")
+    keys = os.path.join(tmp, "keys")
+    shutil.copytree(TEMPLATE, cfg)
+    os.makedirs(keys)
+    name = f"jailtest{secrets.token_hex(3)}"
+    with open(os.path.join(cfg, ".env"), "w", encoding="utf-8") as f:
+        f.write(
+            f"PROJECT={name}\nAGE_KEY_DIR={keys}\nWORKSPACE=workspace\nGIT_ROUTES=http://warden:8101/=https://upstream:8443/\n"
+        )
+    project = Project(cfg, base)
+    print(f"Test project {name} in {tmp}")
+    print("Building images (the first build takes a few minutes)...", flush=True)
+    project.run("build")
+    project.run("run", "--rm", "tools", "keygen")
+    for key in ("test-host-key", "test-user-key"):
+        project.run(
+            "run",
+            "--rm",
+            "--entrypoint",
+            "ssh-keygen",
+            "tools",
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-f",
+            f"/config/{key}",
+        )
+    with open(os.path.join(cfg, "test-host-key.pub"), encoding="utf-8") as f:
+        host_pub = " ".join(f.read().split()[:2])
+    with open(os.path.join(cfg, "test-user-key"), encoding="utf-8") as f:
+        user_key = f.read()
+    for key in ("test-host-key", "test-host-key.pub", "test-user-key", "test-user-key.pub"):
+        os.unlink(os.path.join(cfg, key))
+    with open(os.path.join(cfg, "test", "warden.test.yaml"), encoding="utf-8") as f:
+        warden = f.read().replace("__KNOWN_HOSTS__", f"upstream {host_pub}")
+    with open(os.path.join(cfg, "warden.yaml"), "w", encoding="utf-8") as f:
+        f.write(warden)
+    dummies = {
+        "test_api": f"DUMMY-API-{secrets.token_hex(16)}",
+        "test_git": f"x-access-token:DUMMY-GIT-{secrets.token_hex(16)}",
+        "test_placeholder": f"DUMMY-PH-{secrets.token_hex(16)}",
+        "test_ssh": user_key,
+    }
+    plain = {
+        "secrets": {
+            k: {
+                "value": v,
+                "info_unencrypted": {"expires": "2099-01-01", "scope": "selftest dummy"},
+            }
+            for k, v in dummies.items()
+        }
+    }
+    with open(os.path.join(cfg, "secrets.sops.yaml"), "w", encoding="utf-8") as f:
+        json.dump(plain, f)
+    project.run(
+        "run",
+        "--rm",
+        "--entrypoint",
+        "sops",
+        "tools",
+        "encrypt",
+        "--in-place",
+        "--input-type",
+        "json",
+        "--output-type",
+        "yaml",
+        "/config/secrets.sops.yaml",
+    )
+    return tmp, project, dummies
+
+
+def forms(dummies):
+    out = set()
+    for value in dummies.values():
+        out.add(value.strip())
+        out.add(base64.b64encode(value.encode()).decode())
+        if ":" in value and "PRIVATE KEY" not in value:
+            out.add(value.split(":", 1)[1])
+        for line in value.splitlines():
+            if len(line) > 40 and "PRIVATE KEY" not in line:
+                out.add(line)
+    return sorted(f for f in out if len(f) >= 16)
+
+
+def curl_json(project, *args):
+    done = project.cell("curl", "-s", "--max-time", "15", *args)
+    try:
+        return json.loads(done.stdout), done.stdout
+    except ValueError:
+        return None, done.stdout + done.stderr
+
+
+def run_checks(project, dummies):
+    print("\nWaiting for the warden...", flush=True)
+    for _ in range(60):
+        if (
+            project.cell(
+                "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://warden:8102/ready"
+            ).stdout
+            == "200"
+        ):
+            break
+        subprocess.run(["sleep", "1"], check=False)
+    leaked = forms(dummies)
+    seen = []
+
+    def no_leak(text):
+        seen.append(text)
+        return not any(f in text for f in leaked)
+
+    print("\nThe warden adds the dummy secrets upstream:")
+    data, raw = curl_json(
+        project, "http://warden:8102/api", "-H", "Authorization: Bearer from-cell"
+    )
+    check(
+        bool(data) and data.get("authorization_sha256") == sha(f"Bearer {dummies['test_api']}"),
+        "route adds the bearer token (upstream hash matches)",
+        raw[:300],
+    )
+    check(no_leak(raw), "route response in the cell holds no form of the token")
+    data, raw = curl_json(project, "http://warden:8101/repo.git/info/refs")
+    basic = base64.b64encode(dummies["test_git"].encode()).decode()
+    check(
+        bool(data) and data.get("authorization_sha256") == sha(f"Basic {basic}"),
+        "route adds basic auth (upstream hash matches)",
+        raw[:300],
+    )
+    check(no_leak(raw), "basic auth response in the cell holds no form of the secret")
+    ph = "PLACEHOLDER-selftest-0123456789"
+    real = dummies["test_placeholder"]
+    data, raw = curl_json(
+        project, f"https://upstream:8443/p?k={ph}", "-H", f"X-Key: {ph}", "-d", f"tok={ph}"
+    )
+    hashes = (data or {}).get("sha256", {})
+    check(hashes.get("x-key") == sha(real), "placeholder replaced in a header", raw[:300])
+    check(hashes.get("path") == sha(f"/p?k={real}"), "placeholder replaced in the URL")
+    check(hashes.get("body") == sha(f"tok={real}"), "placeholder replaced in the body")
+    check(no_leak(raw), "placeholder response in the cell holds no form of the secret")
+    data, raw = curl_json(project, "-k", "https://other:8443/p", "-H", f"X-Key: {ph}")
+    check(
+        ((data or {}).get("sha256") or {}).get("x-key") == sha(ph),
+        "placeholder left unchanged for another host",
+        raw[:300],
+    )
+    remotes = project.cell("git", "config", "--global", "--get-regexp", "url").stdout
+    check(
+        "http://warden:8101/.insteadof https://upstream:8443/" in remotes.lower(),
+        "git remotes go through the warden route",
+        remotes,
+    )
+
+    print("\nThe jail holds:")
+    code = project.cell(
+        "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://blocked.agent-jail.invalid/"
+    ).stdout
+    check(code == "403", "plain HTTP to a host that isn't allowed is blocked", f"got {code}")
+    done = project.cell(
+        "curl", "-s", "-o", "/dev/null", "--max-time", "10", "https://blocked.agent-jail.invalid/"
+    )
+    check(
+        done.returncode == 56,
+        "HTTPS to a host that isn't allowed is blocked",
+        f"curl exit {done.returncode}",
+    )
+    done = project.cell(
+        "curl", "-s", "--noproxy", "*", "--max-time", "5", "-k", "https://upstream:8443/"
+    )
+    check(done.returncode != 0, "the cell can't reach the upstream without the warden")
+    keys = project.cell("ssh-add", "-l").stdout
+    check(keys.count("ED25519") == 1, "SSH key usable through the jail agent", keys)
+
+    print("\nNo form of any dummy secret is in the cell:")
+    env = project.cell(
+        "sh",
+        "-c",
+        "for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline; do cat $f 2>/dev/null; echo; done",
+        root=True,
+    ).stdout
+    check(no_leak(env), "not in any process environment or command line")
+    patterns = "\n".join(leaked) + "\n"
+    done = project.cell(
+        "grep",
+        "-rIlF",
+        "-f",
+        "/dev/stdin",
+        "/",
+        "--exclude-dir=proc",
+        "--exclude-dir=sys",
+        "--exclude-dir=dev",
+        root=True,
+        stdin=patterns,
+    )
+    check(
+        done.stdout.strip() == "",
+        "not in any file in the cell (including volumes)",
+        done.stdout[:500],
+    )
+    logs = project.run("logs", "warden", check=False).stdout
+    check(no_leak(logs), "not in the warden's log")
+
+    print("\njail-verify inside the cell:")
+    done = project.cell("jail-verify", "--allowed", "upstream:8443")
+    print("        " + done.stdout.replace("\n", "\n        ").rstrip())
+    check(done.returncode == 0, "jail-verify reports no failed check")
+    check(no_leak(done.stdout), "jail-verify output holds no secret")
+
+
+def main():
+    if "-h" in sys.argv or "--help" in sys.argv:
+        print(__doc__.strip())
+        return 0
+    keep = "--keep" in sys.argv
+    base = compose_cmd()
+    tmp, project, dummies = setup(base)
+    try:
+        project.run("up", "-d", quiet=True)
+        run_checks(project, dummies)
+    finally:
+        if keep:
+            print(
+                f"\nKept running; folder {tmp}. Stop with: cd {project.folder} && {' '.join(base)} -f compose.yaml -f test/compose.test.yaml --profile ssh down -v"
+            )
+        else:
+            project.run("down", "-v", "--remove-orphans", check=False)
+            shutil.rmtree(tmp, ignore_errors=True)
+    print()
+    if FAILS:
+        print(f"{len(FAILS)} {'check' if len(FAILS) == 1 else 'checks'} failed.")
+        return 1
+    print("All checks passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

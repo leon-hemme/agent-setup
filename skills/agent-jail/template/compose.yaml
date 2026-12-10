@@ -1,0 +1,91 @@
+# agent-jail: the cell holds no secrets; the warden adds them to outgoing requests.
+# Keep this folder outside every project, so nothing in the cell can change it.
+name: ${PROJECT:?set PROJECT in .env}
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  warden:
+    <<: *hardening
+    build: images/warden  # also the image of ssh-agent and tools: run 'compose build' first
+    image: agent-jail-warden:local
+    command: ["warden"]
+    cap_add: [SETUID, SETGID, DAC_READ_SEARCH, CHOWN]
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - .:/config:ro
+      - ${AGE_KEY_DIR:?set AGE_KEY_DIR in .env}:/keys:ro
+      - warden-state:/home/mitmproxy/.mitmproxy
+      - warden-ca:/warden-ca
+    networks: [cellblock, outside]
+    restart: unless-stopped
+
+  ssh-agent:
+    <<: *hardening
+    profiles: [ssh]
+    image: agent-jail-warden:local
+    command: ["ssh-agent"]
+    cap_add: [SETUID, SETGID, DAC_READ_SEARCH, CHOWN]
+    read_only: true
+    tmpfs: [/tmp]
+    network_mode: none
+    volumes:
+      - .:/config:ro
+      - ${AGE_KEY_DIR}:/keys:ro
+      - ssh-socket:/ssh
+    restart: unless-stopped
+
+  cell:
+    <<: *hardening
+    build: images/cell
+    image: ${PROJECT}-cell:local
+    hostname: cell
+    init: true
+    depends_on: [warden]
+    environment:
+      HTTP_PROXY: http://warden:8080
+      HTTPS_PROXY: http://warden:8080
+      http_proxy: http://warden:8080
+      https_proxy: http://warden:8080
+      NO_PROXY: warden,localhost,127.0.0.1
+      no_proxy: warden,localhost,127.0.0.1
+      NODE_USE_ENV_PROXY: "1"
+      DISABLE_AUTOUPDATER: "1"
+      NODE_EXTRA_CA_CERTS: /ca/warden-ca.pem
+      SSL_CERT_FILE: /tmp/agent-jail-ca-bundle.pem
+      CURL_CA_BUNDLE: /tmp/agent-jail-ca-bundle.pem
+      GIT_SSL_CAINFO: /tmp/agent-jail-ca-bundle.pem
+      REQUESTS_CA_BUNDLE: /tmp/agent-jail-ca-bundle.pem
+      SSH_AUTH_SOCK: /ssh/agent.sock
+      JAIL_GIT_ROUTES: ${GIT_ROUTES:-}
+    volumes:
+      - ${WORKSPACE:-workspace}:/workspace
+      - home:/home/dev
+      - warden-ca:/ca:ro
+      - ssh-socket:/ssh
+    networks: [cellblock]
+    restart: unless-stopped
+
+  tools:
+    profiles: [tools]
+    image: agent-jail-warden:local
+    user: "0"
+    network_mode: none
+    volumes:
+      - .:/config
+      - ${AGE_KEY_DIR}:/keys
+
+networks:
+  cellblock:
+    internal: true
+  outside: {}
+
+volumes:
+  workspace:
+  home:
+  warden-state:
+  warden-ca:
+  ssh-socket:
