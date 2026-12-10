@@ -2,6 +2,8 @@
 
 Instructions, skills and checks that make AI coding agents work like a careful team: criteria from official standards before anything is built, independent reviews, and a tester that uses the program like its users do. Kept in open formats, so any agent tool can use them, with small adapters that install them for Claude Code and GitHub Copilot.
 
+> **No guarantee:** this is my personal setup, shared as is. I can't guarantee that it works on other machines or with other tool versions. Read the instructions and scripts before installing them, and back up your agent tool folders first.
+
 ## What you get
 
 - **Criteria first:** every change gets acceptance criteria from official standards, such as WCAG, OWASP ASVS, CWE and clig.dev, cited by ID. The agent shows them and builds nothing before your OK.
@@ -85,3 +87,9 @@ Claude-only, with no common standard yet: subagents (criteria reviewer, testers)
 ## Checks
 
 `./check` runs the tests, the MCP check, the link check, a check that shared parts name no tool's folder, and shellcheck, shfmt, ruff and gitleaks where installed. Standards: [docs/STANDARDS.md](docs/STANDARDS.md).
+
+## License
+
+- This repo: [0BSD](LICENSE), use it for anything, no conditions.
+- The copies of standards in `skills/standards/data/` keep their own licenses, named in each source's `SOURCE.md`.
+- The private layers in `layers/` are separate repos and not covered.
