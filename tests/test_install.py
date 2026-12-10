@@ -104,6 +104,29 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertIn("usage: install", r.stdout)
 
+    def test_worktree_is_refused(self):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+            subprocess.run([*git, "-C", str(self.repo), *cmd], env=self.env, check=True)
+        worktree = self.tmp / "worktree"
+        subprocess.run(
+            [*git, "-C", str(self.repo), "worktree", "add", "-q", str(worktree)],
+            env=self.env,
+            check=True,
+        )
+        done = subprocess.run(
+            [sys.executable, str(worktree / "install"), "claude"],
+            env=self.env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("this is a git worktree; nothing was changed", done.stderr)
+        self.assertIn(f"cd {self.repo} && ./install", done.stderr)
+        self.assertEqual(list(self.home.iterdir()), [])
+
     def test_unknown_tool_is_refused(self):
         for name in ("../x", "nope"):
             r = self.run_install("--no-input", name)
