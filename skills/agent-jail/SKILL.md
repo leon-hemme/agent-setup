@@ -7,7 +7,7 @@ description: Set up or change a project so coding agents (Claude Code, Copilot C
 
 The guarantee comes from where secrets live, not from agent settings: the `cell` (where agents and code run) never has a real secret in its env, files, sockets or processes. The `warden` holds them and adds them to requests on the way out. Agent deny rules and the guard hook are only a second line.
 
-The template is in [template/](template/). How people set it up: [template/README.md](template/README.md); rotation, new APIs, new colleagues, leaks and updates: [template/MAINTAIN.md](template/MAINTAIN.md). Read the matching file before helping with any of these.
+The template is in [template/](template/). How people set it up: [template/README.md](template/README.md); rotation, new APIs, moving a project in, new colleagues, leaks and updates: [template/MAINTAIN.md](template/MAINTAIN.md). Read the matching file before helping with any of these.
 
 ## Rules for the agent
 - Never ask for a secret's value, never read the person's secrets files or age key, never put a real value in chat, files or commands. Testing uses dummy values only.

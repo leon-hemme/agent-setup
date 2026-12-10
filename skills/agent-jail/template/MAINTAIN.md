@@ -1,6 +1,6 @@
 # Maintaining agent-jail
 
-Day-to-day upkeep: rotating secrets, adding an API, onboarding a colleague, handling a leak, updating the images. Setup is in [README.md](README.md). Commands run in the project's config folder; with Podman use `podman compose`.
+Day-to-day upkeep: rotating secrets, adding an API, moving an existing project in, onboarding a colleague, handling a leak, updating the images. Setup is in [README.md](README.md). Commands run in the project's config folder; with Podman use `podman compose`.
 
 ## Rotate a secret
 Every secret gets an expiry date at its provider, 90 days by default, and the same date in `info_unencrypted.expires`.
@@ -29,6 +29,18 @@ The agents' own logins count too: create the Copilot token with an expiry date, 
 5. **Apply:** `docker compose run --rm tools check`, then `docker compose restart warden`.
 6. **Point the code** at the route (e.g. an `EXAMPLE_API_URL=http://warden:8102` setting in the project) and try one request. A host missing from `allow` shows up in `docker compose logs warden` as "blocked".
 7. **Check what the API returns:** if it echoes credentials back (a "whoami" or debug endpoint), the warden removes them as plain text and base64; any other form would reach the agent. Prefer a token without access to such endpoints.
+
+## Move an existing project
+For a project that keeps its secrets in `.env` or similar files today.
+
+1. Set up a config folder for it ([README.md](README.md#set-up-a-project)).
+2. List every secret the project uses: `.env` files, config files, text files an extension reads, SSH keys.
+3. For each one, choose how the `cell` uses it, as in "Add an API" step 1. Prefer a new, narrower token over moving the old one.
+4. Store the values with `tools edit` and add the routes, placeholders and SSH keys to `warden.yaml`.
+5. In the project, replace each real value: a route URL (`http://warden:PORT`) or a placeholder. Keep files that only held secrets out of git.
+6. Get the code into the `cell`: clone it into the `workspace` volume, or set `WORKSPACE` for bind mode. With bind mode, the old files with real values must be gone from the folder first.
+7. Start, run `jail-verify`, and try every API the project uses once.
+8. **Rotate every secret an agent could have read before**, whether it was in a project file, your shell environment or your editor. Agents send what they read to their provider, so treat those values as leaked ("If a secret leaks").
 
 ## A new colleague
 - Each person has their own config folder, age key and tokens. Never share `keys.txt` or a secrets file, and never reuse someone else's token.
