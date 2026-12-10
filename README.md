@@ -1,19 +1,50 @@
 # agent-setup
 
-Instructions, skills and checks that make AI coding agents work like a careful team: criteria from official standards before anything is built, independent reviews, and a tester that uses the program like its users do. Kept in open formats, so any agent tool can use them, with small adapters that install them for Claude Code and GitHub Copilot.
+Instructions, skills and checks that make AI coding agents build reliably to official standards instead of guessing, and work like a careful team around that: independent reviews, and a tester that uses the program like its users do. Kept in open formats, so any agent tool can use them, with small adapters that install them for Claude Code and GitHub Copilot.
 
 ## What you get
 
-- **Criteria first:** every change gets acceptance criteria from official standards, such as WCAG, OWASP ASVS, CWE and clig.dev, cited by ID. The agent shows them and builds nothing before your OK.
+- **Standards, not guesswork:** every change gets acceptance criteria looked up in local, versioned copies of official standards, such as WCAG, OWASP ASVS, CWE and clig.dev, cited by ID. The agent shows them and builds nothing before your OK. How it works: [Standards, not guesswork](#standards-not-guesswork).
 - **Proof, not promises:** the project's linters and security checks prove the criteria; in legacy code only new findings block a change.
 - **Independent reviews:** a criteria reviewer, a bug review and a security review, each in its own agent where the tool has subagents. They report and never edit.
 - **A tester that never sees the code:** it uses the program in a test container, a terminal program or a website in a headless browser, and reports what fails with steps to reproduce.
 - **You decide:** every finding not fixed at once gets an ID, a type and your decision.
 - **One setup, any tool:** plain Markdown and scripts, installed into each tool's folder by one command, with private layers for work-only parts.
 
+## Standards, not guesswork
+
+Before the first change in a project, the agent proposes a standards profile (`docs/STANDARDS.md`): which standards apply, which tools prove them, and what doesn't apply and why. Nothing is changed until you agree. Then, for each change, it looks up the criteria in local copies of the standards and shows them with their IDs and how each is proven. In Claude Code, hooks enforce the profile step: they block changes until the profile is complete and ask you before every write of it. Other tools follow it as an instruction. Setting up a project: [docs/GUIDE.md](docs/GUIDE.md#setting-up-a-project).
+
+```mermaid
+flowchart TD
+    R["Your request"] --> Q{"Agreed standards<br/>profile?"}
+    Q -->|no| G["Changes blocked<br/>(hook)"]
+    G --> P["Agent proposes the profile:<br/>what applies, proof tools,<br/>what doesn't and why"]
+    P --> OK{"Your OK<br/>(the hook asks)"}
+    OK -->|agreed| L
+    Q -->|yes| L["Criteria from<br/>versioned copies<br/>of the standards"]
+    L --> C["Each with ID<br/>and proof, e.g.<br/>wcag:2.1.1, tester"]
+    C --> F["Then the<br/>change flow below"]
+```
+
+From the example, before anything is built:
+
+> 1. The email field has a visible label tied to it (`wcag:1.3.1`, `wcag:3.3.2`; proof: qa-web-tester, accessibility tree).
+> 2. The form still works by keyboard only (`wcag:2.1.1`; proof: qa-web-tester, keyboard walk).
+> 3. An invalid email address shows an error next to the field, in words (`wcag:3.3.1`; proof: qa-web-tester).
+
+This makes the results reliable: the criteria come from the same versioned source in every session and every tool, each one can be checked by its ID, and in Claude Code the profile step doesn't depend on the agent remembering it.
+
+What it prevents:
+- **Made-up criteria:** every criterion comes from a pinned copy and is cited by ID, so anyone can check it against its source.
+- **Building before the scope is agreed:** no profile, no changes; no OK on the criteria, no build.
+- **Silent gaps:** a proof tool that isn't installed is named, and its criteria are reported as not proven, never skipped.
+- **Old problems blocking new work:** in legacy code only new findings block a change; existing ones are listed, not fixed unasked.
+- **Outdated standards:** `standards update` shows every changed sentence as a one-line diff for you to review before it is committed.
+
 ## A change, from request to report
 
-The agent takes acceptance criteria from the standards and waits for your OK, builds, runs the proof tools, has the criteria reviewer, bug review and security review check the change, and lets the tester use the result in a test container. Findings come back to you to decide.
+The agent takes acceptance criteria from the standards (see above) and waits for your OK, then builds, runs the proof tools, has the criteria reviewer, bug review and security review check the change, and lets the tester use the result in a test container. Findings come back to you to decide.
 
 ```mermaid
 flowchart TD
