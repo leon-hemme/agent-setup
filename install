@@ -107,6 +107,20 @@ def error(msg):
     say(paint("error", msg, sys.stderr))
 
 
+def main_checkout_of(folder):
+    """The main checkout of the repo whose worktree is folder, or None."""
+    done = subprocess.run(
+        ["git", "-C", str(folder), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    common = Path(done.stdout.strip())
+    if done.returncode != 0 or common.name != ".git":
+        return None
+    return tilde(common.parent)
+
+
 def plural(n, word):
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
@@ -966,6 +980,17 @@ def main(argv):
     if args.help:
         print(HELP)
         return 0
+    if (REPO / ".git").is_file():
+        main_checkout = main_checkout_of(REPO)
+        error("install: this is a git worktree; nothing was changed.")
+        say(
+            "Links from here would break when the worktree is removed, and its layer folders are empty."
+        )
+        if main_checkout:
+            say(f"Run it from the main checkout: cd {main_checkout} && ./install")
+        else:
+            say("Run it from the main checkout of the repo.")
+        return 1
     available = adapters()
     interactive = sys.stdin.isatty() and sys.stderr.isatty() and not args.no_input
 
