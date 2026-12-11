@@ -108,7 +108,7 @@ It asks which tools you use, shows what it will change and asks before changing 
 | `skills/` | Skills: `ux`, `standards`, `qa`, `agents-md`, `agent-jail` (dev container without secrets) | any tool that reads Agent Skills (`SKILL.md` folders) |
 | `scripts/` | `doc-check`, `link-check`, `project-check`: plain commands with exit codes | skills, git hooks, CI |
 | `mcp/servers.json` | MCP servers, one list; `mcp/generate claude` or `copilot` prints a tool's form | any tool with MCP |
-| `claude/` | Claude Code only: `CLAUDE.md`, `settings.json` (permissions, sandbox, hooks), `hooks/`, `agents/`, `skills/` (`cleanup-sessions`) and `scripts/` | Claude Code |
+| `claude/` | Claude Code only: `CLAUDE.md`, `settings.json` (permissions, sandbox, hooks), `hooks/`, `agents/`, `skills/` (`cleanup-sessions`, `refresh-setup`) and `scripts/` | Claude Code |
 | `copilot/` | Copilot adapter: only its `targets` file and the per-machine instructions template | GitHub Copilot |
 
 Claude-only, with no common standard yet: subagents (criteria reviewer, testers), hooks (standards gate, formatting after edits, guards for the setup and the testers), permissions and sandbox. The `qa` skill describes roles, not agents; without subagents the agent does each review itself in a separate pass. The only MCP server, `qa-browser`, belongs to the Claude web tester agent and is defined inline there; `mcp/generate --check` keeps that copy equal to `mcp/servers.json`. A server of the same name in a session would shadow the agent's, and the tester would drive that browser instead of the container's: keep the name unique.
