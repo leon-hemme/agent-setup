@@ -48,7 +48,7 @@ You deploy the branch the usual way, connect the VPN, and answer:
 
 ## 5. Start the test browser
 
-Claude gives you the command; you run it in a terminal (outside the sandbox):
+Claude runs the command in your terminal (outside the sandbox) after you approve it, or gives it to you to run where it can't:
 ```sh
 ~/agent-setup/skills/qa/qa-container start
 ```
