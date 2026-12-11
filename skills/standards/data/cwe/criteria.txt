@@ -826,6 +826,80 @@ mitigations:
   When constructing outgoing requests from input strings, use stringent allowlists that limit the character set based on the expected value of the parameter in the request.
   This will indirectly limit the scope of an attack, but this technique is less important than proper output encoding and escaping.
 
+== cwe:CWE-252 | Base | Unchecked Return Value
+link: https://cwe.mitre.org/data/definitions/252.html
+list: selected (not in the Top 25)
+The product does not check the return value from a method or function.
+mitigations:
+- (Implementation) Check the results of all functions that return a value and verify that the value is expected.
+- (Implementation) For any pointers that could have been modified or provided from a function that can return NULL, check the pointer for NULL before use.
+  When working with a multithreaded or otherwise asynchronous environment, ensure that proper locking APIs are used to lock before the check, and unlock when it has finished [REF-1484].
+- (Implementation) Ensure that you account for all possible return values from the function.
+- (Implementation) When designing a function, make sure you return a value or throw an exception in case of an error.
+
+== cwe:CWE-390 | Base | Detection of Error Condition Without Action
+link: https://cwe.mitre.org/data/definitions/390.html
+list: selected (not in the Top 25)
+The product detects a specific error, but takes no actions to handle the error.
+mitigations:
+- (Implementation) Properly handle each exception.
+  This is the recommended solution.
+  Ensure that all exceptions are handled in such a way that you can be sure of the state of your system at any given moment.
+- (Implementation) If a function returns an error, it is important to either fix the problem and try again, alert the user that an error has happened and let the program continue, or alert the user and close and cleanup the program.
+- (Testing) Subject the product to extensive testing to discover some of the possible instances of where/how errors or return values are not handled.
+  Consider testing techniques such as ad hoc, equivalence partitioning, robustness and fault tolerance, mutation, and fuzzing.
+
+== cwe:CWE-754 | Class | Improper Check for Unusual or Exceptional Conditions
+link: https://cwe.mitre.org/data/definitions/754.html
+list: selected (not in the Top 25)
+The product does not check or incorrectly checks for unusual or exceptional conditions that are not expected to occur frequently during day to day operation of the product.
+mitigations:
+- (Requirements) Use a language that does not allow this weakness to occur or provides constructs that make this weakness easier to avoid.
+  Choose languages with features such as exception handling that force the programmer to anticipate unusual conditions that may generate exceptions.
+  Custom exceptions may need to be developed to handle unusual business-logic conditions.
+  Be careful not to pass sensitive exceptions back to the user (CWE-209, CWE-248).
+- (Implementation) Check the results of all functions that return a value and verify that the value is expected.
+- (Implementation) If using exception handling, catch and throw specific exceptions instead of overly-general exceptions (CWE-396, CWE-397).
+  Catch and handle exceptions as locally as possible so that exceptions do not propagate too far up the call stack (CWE-705).
+  Avoid unchecked or uncaught exceptions where feasible (CWE-248).
+- (Implementation) Ensure that error messages only contain minimal details that are useful to the intended audience and no one else.
+  The messages need to strike the balance between being too cryptic (which can confuse users) or being too detailed (which may reveal more than intended).
+  The messages should not reveal the methods that were used to determine the error.
+  Attackers can use detailed information to refine or optimize their original attack, thereby increasing their chances of success.
+  If errors must be captured in some detail, record them in log messages, but consider what could occur if the log messages can be viewed by attackers.
+  Highly sensitive information such as passwords should never be saved to log files.
+  Avoid inconsistent messaging that might accidentally tip off an attacker about internal state, such as whether a user account exists or not.
+  Exposing additional information to a potential attacker in the context of an exceptional condition can help the attacker determine what attack vectors are most likely to succeed beyond DoS.
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+- (Architecture and Design Implementation) If the program must fail, ensure that it fails gracefully (fails closed).
+  There may be a temptation to simply let the program fail poorly in cases such as low memory conditions, but an attacker may be able to assert control before the software has fully exited.
+  Alternately, an uncontrolled failure could cause cascading problems with other downstream components; for example, the program could send a signal to a downstream process so the process immediately knows that a problem has occurred and has a better chance of recovery.
+- (Architecture and Design) Use system limits, which should help to prevent resource exhaustion.
+  However, the product should still handle low resource conditions since they may still occur.
+
+== cwe:CWE-755 | Class | Improper Handling of Exceptional Conditions
+link: https://cwe.mitre.org/data/definitions/755.html
+list: selected (not in the Top 25)
+The product does not handle or incorrectly handles an exceptional condition.
+
+== cwe:CWE-59 | Base | Improper Link Resolution Before File Access
+link: https://cwe.mitre.org/data/definitions/59.html
+list: selected (not in the Top 25)
+also known as: insecure temporary file, Zip Slip, Link Following
+The product attempts to access a file based on the filename, but it does not properly prevent that filename from identifying a link or shortcut that resolves to an unintended resource.
+mitigations:
+- (Architecture and Design) Follow the principle of least privilege when assigning access rights to entities in a software system.
+  Denying access to a file can prevent an attacker from replacing that file with a link to a sensitive file.
+  Ensure good compartmentalization in the system to provide protected areas that can be trusted.
+
 == cwe:CWE-367 | Base | Time-of-check Time-of-use (TOCTOU) Race Condition
 link: https://cwe.mitre.org/data/definitions/367.html
 list: selected (not in the Top 25)
@@ -841,6 +915,61 @@ mitigations:
 - (Implementation) Recheck the resource after the use call to verify that the action was taken appropriately.
 - (Architecture and Design) Ensure that some environmental locking mechanism can be used to protect resources effectively.
 - (Implementation) Ensure that locking occurs before the check, as opposed to afterwards, such that the resource, as checked, is the same as it is when in use.
+
+== cwe:CWE-378 | Base | Creation of Temporary File With Insecure Permissions
+link: https://cwe.mitre.org/data/definitions/378.html
+list: selected (not in the Top 25)
+Opening temporary files without appropriate measures or controls can leave the file, its contents and any function that it impacts vulnerable to attack.
+mitigations:
+- (Requirements) Many contemporary languages have functions which properly handle this condition.
+  Older C temp file functions are especially susceptible.
+- (Implementation) Ensure that you use proper file permissions.
+  This can be achieved by using a safe temp file function.
+  Temporary files should be writable and readable only by the process that owns the file.
+- (Implementation) Randomize temporary file names.
+  This can also be achieved by using a safe temp-file function.
+  This will ensure that temporary files will not be created in predictable places.
+
+== cwe:CWE-379 | Base | Creation of Temporary File in Directory with Insecure Permissions
+link: https://cwe.mitre.org/data/definitions/379.html
+list: selected (not in the Top 25)
+The product creates a temporary file in a directory whose permissions allow unintended actors to determine the file's existence or otherwise access that file.
+mitigations:
+- (Requirements) Many contemporary languages have functions which properly handle this condition.
+  Older C temp file functions are especially susceptible.
+- (Implementation) Try to store sensitive tempfiles in a directory which is not world readable -- i.e., per-user directories.
+- (Implementation) Avoid using vulnerable temp file functions.
+
+== cwe:CWE-427 | Base | Uncontrolled Search Path Element
+link: https://cwe.mitre.org/data/definitions/427.html
+list: selected (not in the Top 25)
+also known as: DLL preloading, Binary planting, Insecure library loading, Dependency confusion
+The product uses a fixed or controlled search path to find resources, but one or more locations in that path can be under the control of unintended actors.
+Although this weakness can occur with any type of resource, it is frequently introduced when a product uses a directory search path to find executables or code libraries, but the path contains a directory that can be modified by an attacker, such as /tmp or the current working directory.
+In Windows-based systems, when the LoadLibrary or LoadLibraryEx function is called with a DLL name that does not contain a fully qualified path, the function follows a search order that includes two path elements that might be uncontrolled: the directory from which the program has been loaded the current working directory In some cases, the attack can be conducted remotely, such as when SMB or WebDAV network shares are used.
+One or more locations in that path could include the Windows drive root or its subdirectories.
+This often exists in Linux-based code assuming the controlled nature of the root directory (/) or its subdirectories (/etc, etc), or a code that recursively accesses the parent directory.
+In Windows, the drive root and some of its subdirectories have weak permissions by default, which makes them uncontrolled.
+In some Unix-based systems, a PATH might be created that contains an empty element, e.g. by splicing an empty variable into the PATH.
+This empty element can be interpreted as equivalent to the current working directory, which might be an untrusted search element.
+In software package management frameworks (e.g., npm, RubyGems, or PyPi), the framework may identify dependencies on third-party libraries or other packages, then consult a repository that contains the desired package.
+The framework may search a public repository before a private repository.
+This could be exploited by attackers by placing a malicious package in the public repository that has the same name as a package from the private repository.
+The search path might not be directly under control of the developer relying on the framework, but this search order effectively contains an untrusted element.
+mitigations:
+- (Architecture and Design Implementation) Hard-code the search path to a set of known-safe values (such as system directories), or only allow them to be specified by the administrator in a configuration file.
+  Do not allow these settings to be modified by an external party.
+  Be careful to avoid related weaknesses such as CWE-426 and CWE-428.
+- (Implementation) When invoking other programs, specify those programs using fully-qualified pathnames.
+  While this is an effective approach, code that uses fully-qualified pathnames might not be portable to other systems that do not use the same pathnames.
+  The portability can be improved by locating the full-qualified paths in a centralized, easily-modifiable location within the source code, and having the code refer to these paths.
+- (Implementation) Remove or restrict all environment settings before invoking other programs.
+  This includes the PATH environment variable, LD_LIBRARY_PATH, and other settings that identify the location of code libraries, and any application-specific search paths.
+- (Implementation) Check your search path before use and remove any elements that are likely to be unsafe, such as the current working directory or a temporary files directory.
+  Since this is a denylist approach, it might not be a complete solution.
+- (Implementation) Use other functions that require explicit paths.
+  Making use of any of the other readily available functions that require explicit paths is a safe way to avoid this problem.
+  For example, system() in C does not require a full path since the shell can take care of finding the program using the PATH environment variable, while execl() and execv() require a full path.
 
 == cwe:CWE-732 | Class | Incorrect Permission Assignment for Critical Resource
 link: https://cwe.mitre.org/data/definitions/732.html
@@ -868,3 +997,59 @@ mitigations:
 - (Installation) Do not assume that a system administrator will manually change the configuration to the settings that are recommended in the software's manual.
 - (Operation System Configuration) Ensure that the software runs properly under the United States Government Configuration Baseline (USGCB) [REF-199] or an equivalent hardening configuration guide, which many organizations use to limit the attack surface and potential risk of deployed software.
 - (Implementation System Configuration Operation) When storing data in the cloud (e.g., S3 buckets, Azure blobs, Google Cloud Storage, etc.), use the provider's controls to disable public access.
+
+== cwe:CWE-117 | Base | Improper Output Neutralization for Logs
+link: https://cwe.mitre.org/data/definitions/117.html
+list: selected (not in the Top 25)
+also known as: Log forging
+The product constructs a log message from external input, but it does not neutralize or incorrectly neutralizes special elements when the message is written to a log file.
+mitigations:
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+- (Implementation) Use and specify an output encoding that can be handled by the downstream component that is reading the output.
+  Common encodings include ISO-8859-1, UTF-7, and UTF-8.
+  When an encoding is not specified, a downstream component may choose a different encoding, either by assuming a default encoding or automatically inferring which encoding is being used, which can be erroneous.
+  When the encodings are inconsistent, the downstream component might treat some character or byte sequences as special, even if they are not special in the original encoding.
+  Attackers might then be able to exploit this discrepancy and conduct injection attacks; they even might be able to bypass protection mechanisms that assume the original encoding is also being used by the downstream component.
+- (Implementation) Inputs should be decoded and canonicalized to the application's current internal representation before being validated (CWE-180).
+  Make sure that the application does not decode the same input twice (CWE-174).
+  Such errors could be used to bypass allowlist validation schemes by introducing dangerous inputs after they have been checked.
+
+== cwe:CWE-150 | Variant | Improper Neutralization of Escape, Meta, or Control Sequences
+link: https://cwe.mitre.org/data/definitions/150.html
+list: selected (not in the Top 25)
+also known as: ANSI injection
+The product receives input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could be interpreted as escape, meta, or control character sequences when they are sent to a downstream component.
+mitigations:
+- Developers should anticipate that escape, meta and control characters/sequences will be injected/removed/manipulated in the input vectors of their product.
+  Use an appropriate combination of denylists and allowlists to ensure only valid, expected and appropriate input is processed by the system.
+- (Implementation) Assume all input is malicious.
+  Use an accept known good input validation strategy, i.e., use a list of acceptable inputs that strictly conform to specifications.
+  Reject any input that does not strictly conform to specifications, or transform it into something that does.
+  When performing input validation, consider all potentially relevant properties, including length, type of input, the full range of acceptable values, missing or extra inputs, syntax, consistency across related fields, and conformance to business rules.
+  As an example of business rule logic, boat may be syntactically valid because it only contains alphanumeric characters, but it is not valid if the input is only expected to contain colors such as red or blue.
+  Do not rely exclusively on looking for malicious or malformed inputs.
+  This is likely to miss at least one undesirable input, especially if the code's environment changes.
+  This can give attackers enough room to bypass the intended validation.
+  However, denylists can be useful for detecting potential attacks or determining which inputs are so malformed that they should be rejected outright.
+- (Implementation) While it is risky to use dynamically-generated query strings, code, or commands that mix control and data together, sometimes it may be unavoidable.
+  Properly quote arguments and escape any special characters within those arguments.
+  The most conservative approach is to escape or filter all characters that do not pass an extremely strict allowlist (such as everything that is not alphanumeric or white space).
+  If some special characters are still needed, such as white space, wrap each argument in quotes after the escaping/filtering step.
+  Be careful of argument injection (CWE-88).
+- (Implementation) Inputs should be decoded and canonicalized to the application's current internal representation before being validated (CWE-180).
+  Make sure that the application does not decode the same input twice (CWE-174).
+  Such errors could be used to bypass allowlist validation schemes by introducing dangerous inputs after they have been checked.
+- (Implementation) When using output from an LLM, neutralize or strip escape codes before redirecting output to the terminal or other rendering engine that would process the codes.
+  The neutralization could require that the character be printable and/or allowable whitespace, such as a carriage return or newline.
+  Be deliberate about what to allow.
+- (Build and Compilation) When using an LLM: during tokenizer training, suppress escape codes from the tokenizer's vocabulary.
+  Depending on context, this could be accomplished by removing the codes from input to the tokenizer, or removing the map from the string to its token ID.
+  It is generally unlikely that this removal would adversely affect the quality or correctness of what is generated, e.g. advice requests for terminal settings to change colors.

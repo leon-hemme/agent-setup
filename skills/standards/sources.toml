@@ -57,8 +57,15 @@ license_url = "https://cwe.mitre.org/about/termsofuse.html"
 home = "https://cwe.mitre.org/top25/"
 top25_view = 1435
 top25_year = 2025
-# Outside the Top 25, relevant for tools that work on files
-extra = [367, 732]
+# Outside the Top 25, relevant for tools that work on files, processes and terminals
+extra = [
+    # error handling
+    252, 390, 754, 755,
+    # files and search paths
+    59, 367, 378, 379, 427, 732,
+    # terminal output and logs
+    117, 150,
+]
 proof = "gosec (findings carry CWE IDs), govulncheck, code review"
 
 [aria-apg]
