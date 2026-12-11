@@ -43,6 +43,11 @@
             "type": "command",
             "command": "\"$HOME/.claude/hooks/doc-check-notice.sh\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/refresh-setup.py\"",
+            "timeout": 10
           }
         ]
       }
@@ -53,6 +58,11 @@
           {
             "type": "command",
             "command": "\"$HOME/.claude/hooks/context-reminder.py\"",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"$HOME/.claude/hooks/refresh-setup.py\"",
             "timeout": 10
           }
         ]
