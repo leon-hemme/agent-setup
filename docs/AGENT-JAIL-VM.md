@@ -48,12 +48,17 @@ At least Linux (e.g. Arch) and Windows with WSL 2. "Host" below means the Linux 
 
 ## What to pay attention to
 
-### Host tools in the desktop app
-Some desktop tools act on the host even in an SSH session:
-- **Claude in Chrome and computer use** act in the host's browser and desktop: off for jailed sessions.
-- **Terminal panel:** in an SSH session it types on the SSH host (the VM). Verify once.
-- **Browser pane** runs on the host: previewing a dev server from the VM loads a page the agent wrote into a host browser. Use it only for one's own dev servers.
-- **File pane and diff view:** unknown whether they show the VM's files (open question).
+### Desktop SSH sessions
+How the desktop app behaves on an SSH host ([Claude Code desktop docs, SSH sessions](https://code.claude.com/docs/en/desktop#ssh-sessions)):
+- **Install:** on first connect it installs its helper and Claude Code per user under `~/.claude/remote/` (about 1 GB, no root; needs SFTP and a home folder without `noexec`). If the VM can't download it, the app uploads it from the host, so the VM's allowlist needs no download host for it. The app picks the Claude Code version, so the container version's pin doesn't apply here.
+- **Forwarding:** the app turns off agent, X11 and port forwarding on its connection, and doesn't pass git credentials. Git and `gh` are set up in the VM (through the warden).
+- **Login:** Claude Code in the VM gets its sign-in from the app, which renews it only while it is connected. A task left running after a disconnect stops when the sign-in expires.
+- **Environment:** shell profiles aren't read; proxy and CA settings go under `env` in the VM's `~/.claude/settings.json`.
+- **Not copied:** skills, hooks and settings stay on the host; the VM needs its own (see "Setup inside the VM"). MCP servers from the app's config start in the VM and must be installed there.
+- **Panes:** terminal and code review work, in the VM; the file pane is view-only. The browser pane's tools aren't available to Claude, and the dev server preview isn't either: a dev server is reached by forwarding its port by hand (`ssh -N -L PORT:localhost:PORT HOST`), which loads a page the agent wrote into the host's browser pane. Use that only for one's own dev servers.
+- **Host tools still on the host:** whether Claude in Chrome and computer use stay available in an SSH session isn't documented; turn them off for jailed sessions.
+- **Enforcing jailed sessions:** managed settings can turn off local sessions (`disableDesktopLocalSessions`) and limit SSH sessions to the VMs (`sshHostAllowlist`), so every desktop session runs in a VM.
+- **Reaching a VM without a direct route:** an SSH `ProxyCommand` in the host's SSH config works with the app.
 
 ### Channels the warden doesn't see
 - **The Claude login lives in the VM.** With it, an agent can use the account's claude.ai connectors and artifacts. Turn off connectors that jailed sessions don't need, or use a separate account.
@@ -62,13 +67,13 @@ Some desktop tools act on the host even in an SSH session:
 ### Host exposure on the VM network
 - Every host service listening on all addresses is reachable from the VM through the network's host address. A host firewall rule on each VM bridge allows only the warden's ports from the VM and SSH to the VM.
 - The VM needs no DNS of its own: the warden resolves names for proxied requests, and the VM knows the warden's address from its hosts file.
-- The SSH key for the VMs is a separate key that only the VMs accept; the desktop app must not forward the host's SSH agent or git credentials.
+- The SSH key for the VMs is a separate key that only the VMs accept.
 
 ### Setup inside the VM
 - **Global setup** (instructions, skills, agents) comes in read-only (virtiofs or a copy at build time), so an agent can't change its own instructions or hooks for later sessions. Changes go through the setup repo's issues and pull requests.
 - **Memory and session history** live in the VM's home folder: back them up or keep them on a separate disk that survives a rebuild.
 - **`gh`:** api.github.com has a fixed URL, so `gh` uses a placeholder token.
-- **Updates:** each VM is a whole OS to keep updated; pin Claude Code's version as in the container version, and rebuild from an image rather than updating by hand where possible.
+- **Updates:** each VM is a whole OS to keep updated; rebuild from an image rather than updating by hand where possible. Claude Code itself is updated by the desktop app.
 
 ### Resources
 Each VM reserves memory; 3 to 4 GB per VM covers Claude Code plus builds. Ballooning gives unused memory back, but not reliably. Plan how many VMs run at once from the host's RAM.
@@ -76,11 +81,11 @@ Each VM reserves memory; 3 to 4 GB per VM covers Claude Code plus builds. Balloo
 ## Open questions
 
 Settle these first; the design depends on them.
-1. **Desktop SSH sessions:** what the app installs or needs on the remote side, what it forwards (SSH agent, credentials, ports), and which panes work (files, diff, terminal, browser preview).
+1. **Desktop SSH sessions, not documented:** whether Claude Code's own sandbox (bubblewrap) is on in a Linux SSH session, and whether Claude in Chrome and computer use stay available. Test with a throwaway VM.
 2. **KVM on the host:** `ls -l /dev/kvm && lsmod | grep kvm` (in WSL: the Windows version, `nestedVirtualization` and systemd in WSL; whether virtiofs and libvirt networks behave as on Linux there).
 3. **Warden on a libvirt bridge with rootless podman:** publishing the warden's ports on the bridge's host address only, and the firewall rule around it.
 4. **Connectors:** which ones jailed sessions keep, or a separate account.
-5. **Windows desktop app to a VM inside WSL:** whether the SSH connection reaches the VM through WSL's network (NAT or mirrored mode), and which address it uses.
+5. **Windows desktop app to a VM inside WSL:** whether the SSH connection reaches the VM through WSL's network (NAT or mirrored mode), or needs a `ProxyCommand` through `wsl.exe`.
 
 ## Criteria for the build
 
