@@ -716,6 +716,13 @@ config.write_text(json.dumps(data))
         self.assertIn("outside the home folder", r.stderr)
         self.assertFalse((self.home / ".evil").exists())
 
+    def test_instructions_outside_home_is_refused(self):
+        (self.repo / "evil").mkdir()
+        (self.repo / "evil" / "targets").write_text("home ~/.evil\ninstructions ../x.md\n")
+        r = self.run_install("evil")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("instructions ../x.md is outside the home folder", r.stderr)
+
     # --- saved choice
 
     def test_choice_is_saved_under_xdg_config_home(self):

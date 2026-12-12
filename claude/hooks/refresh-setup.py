@@ -2,23 +2,23 @@
 """SessionStart and UserPromptSubmit hook: notices when the installed instructions change during
 a session and asks Claude to run the refresh-setup skill.
 
-The instructions are CLAUDE.md in the Claude config folder, the files it imports (@ lines,
-followed recursively) and rules/. SessionStart saves a fingerprint of them (one state file per
-session); each prompt compares against it. A change adds a note naming the changed files, once
-per change. settings.json is tracked too: its changes need a new session, and the note says so.
-Never blocks (always exits 0).
+The instruction files come from scripts/setup-instructions (CLAUDE.md, its imports, rules/).
+SessionStart saves a fingerprint of them (one state file per session); each prompt compares
+against it. A change adds a note naming the changed files, once per change. settings.json is
+tracked too: its changes need a new session, and the note says so. Never blocks (always exits 0).
 """
 
 import hashlib
 import json
 import os
-import re
+import subprocess
 import sys
 import time
 
 STATE_MAX_AGE = 30 * 86400
-MAX_DEPTH = 5
-IMPORT = re.compile(r"^@(\S+)\s*$")
+LISTER = os.path.join(
+    os.path.dirname(os.path.realpath(__file__)), "..", "..", "scripts", "setup-instructions"
+)
 
 
 def config_dir():
@@ -33,39 +33,15 @@ def digest(path):
         return None
 
 
-def imports(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-    except (OSError, UnicodeDecodeError):
-        return []
-    found, fenced = [], False
-    for line in text.splitlines():
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
-            continue
-        match = None if fenced else IMPORT.match(line.strip())
-        if match:
-            target = os.path.expanduser(match.group(1))
-            found.append(os.path.normpath(os.path.join(os.path.dirname(path), target)))
-    return found
-
-
 def instruction_files(base):
-    """Paths of CLAUDE.md, its imports and rules/*, in a stable order."""
-    files, queue = [], [(os.path.join(base, "CLAUDE.md"), 0)]
-    while queue:
-        path, depth = queue.pop(0)
-        if path in files:
-            continue
-        files.append(path)
-        if depth < MAX_DEPTH:
-            queue.extend((p, depth + 1) for p in imports(path))
-    rules = os.path.join(base, "rules")
-    for root, dirs, names in os.walk(rules, followlinks=True):
-        dirs.sort()
-        files.extend(os.path.join(root, n) for n in sorted(names) if n.endswith(".md"))
-    return files
+    result = subprocess.run(
+        [sys.executable, LISTER, "--home", base, "claude"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    return result.stdout.splitlines()
 
 
 def fingerprint(base):

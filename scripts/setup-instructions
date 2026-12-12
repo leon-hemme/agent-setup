@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Lists the instruction files an agent tool loads at session start, as installed by agent-setup.
+
+The entries come from the 'instructions' line of the tool's targets file: files and folders
+(trailing /, their .md files) in the tool's home folder. Files they import with lines that are
+only '@path' are followed, up to five levels. Used by the refresh-setup skill and hooks.
+"""
+
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+
+REPO = Path(os.path.realpath(__file__)).parent.parent
+HOME = Path(os.path.expanduser("~"))
+MAX_DEPTH = 5
+IMPORT = re.compile(r"^@(\S+)$")
+USAGE = """\
+setup-instructions [--home DIR] [--] [TOOL]
+
+Examples:
+  setup-instructions                   list the tools
+  setup-instructions claude            instruction files of Claude Code, one per line
+  setup-instructions --home DIR claude same, with DIR as the tool's home folder
+"""
+
+
+def tools():
+    """Map of tool -> targets path, for each adapter folder in the repo."""
+    return {p.parent.name: p for p in sorted(REPO.glob("*/targets"))}
+
+
+def read_targets(path):
+    """Name, default home and instruction entries from a targets file."""
+    name, home, entries = path.parent.name, None, []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        key, _, rest = raw.strip().partition(" ")
+        words = rest.split()
+        if key == "name":
+            name = rest.strip()
+        elif key == "home" and words and words[0].startswith("~/"):
+            env = os.environ.get(words[1]) if len(words) == 2 else None
+            home = Path(env) if env else HOME / words[0][2:]
+        elif key == "instructions":
+            entries = words
+    return name, home, entries
+
+
+def inside(home, entry):
+    if entry.startswith("~") or os.path.isabs(entry):
+        return None
+    path = Path(os.path.normpath(home / entry))
+    return path if home in path.parents else None
+
+
+def imports(path):
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    found, fenced = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        match = None if fenced else IMPORT.match(line.strip())
+        if match:
+            target = os.path.expanduser(match.group(1))
+            found.append(Path(os.path.normpath(path.parent / target)))
+    return found
+
+
+def instruction_files(home, entries):
+    files, queue = [], []
+    for entry in entries:
+        path = inside(home, entry.rstrip("/"))
+        if path is None:
+            raise ValueError(f"instructions entry {entry} is outside the home folder")
+        if entry.endswith("/"):
+            for root, dirs, names in os.walk(path, followlinks=True):
+                dirs.sort()
+                queue.extend((Path(root) / n, 0) for n in sorted(names) if n.endswith(".md"))
+        else:
+            queue.append((path, 0))
+    while queue:
+        path, depth = queue.pop(0)
+        if path in files:
+            continue
+        files.append(path)
+        if depth < MAX_DEPTH:
+            queue.extend((p, depth + 1) for p in imports(path))
+    return files
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="setup-instructions",
+        usage=USAGE,
+        description="Lists the instruction files an agent tool loads at session start.",
+    )
+    parser.add_argument(
+        "--home", metavar="DIR", help="the tool's home folder (default: from its targets file)"
+    )
+    parser.add_argument("tool", nargs="?", metavar="TOOL", help="adapter folder name, e.g. claude")
+    args = parser.parse_args()
+
+    known = tools()
+    if not known:
+        print(
+            f"setup-instructions: no targets files in {REPO}; run it from the agent-setup repo, not a copy",
+            file=sys.stderr,
+        )
+        return 1
+    if args.tool is None:
+        for tool, path in known.items():
+            print(f"{tool}\t{read_targets(path)[0]}")
+        return 0
+    if args.tool not in known:
+        print(
+            f"setup-instructions: unknown tool '{args.tool}'. Known: {', '.join(known)}",
+            file=sys.stderr,
+        )
+        return 2
+    _, home, entries = read_targets(known[args.tool])
+    if args.home:
+        home = Path(os.path.abspath(os.path.expanduser(args.home)))
+    if home is None or not entries:
+        print(
+            f"setup-instructions: {args.tool}/targets has no 'home' or 'instructions' line",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        files = instruction_files(home, entries)
+    except ValueError as e:
+        print(f"setup-instructions: {args.tool}/targets: {e}", file=sys.stderr)
+        return 1
+    for path in files:
+        print(path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
