@@ -105,8 +105,8 @@ It asks which tools you use, shows what it will change and asks before changing 
 | Path | What | Used by |
 |---|---|---|
 | `instructions.md` | How the agent works with me | any tool; installed as the tool's personal instructions file |
-| `skills/` | Skills: `ux`, `standards`, `qa`, `agents-md`, `agent-jail` (dev container without secrets) | any tool that reads Agent Skills (`SKILL.md` folders) |
-| `scripts/` | `doc-check`, `link-check`, `project-check`: plain commands with exit codes | skills, git hooks, CI |
+| `skills/` | Skills: `ux`, `standards`, `qa`, `agents-md`, `agent-jail` (dev container without secrets), `refresh-setup` | any tool that reads Agent Skills (`SKILL.md` folders) |
+| `scripts/` | `doc-check`, `link-check`, `project-check`, `setup-instructions`: plain commands with exit codes | skills, git hooks, CI |
 | `mcp/servers.json` | MCP servers, one list; `mcp/generate claude` or `copilot` prints a tool's form | any tool with MCP |
 | `claude/` | Claude Code only: `CLAUDE.md`, `settings.json` (permissions, sandbox, hooks), `hooks/`, `agents/`, `skills/` (`cleanup-sessions`) and `scripts/` | Claude Code |
 | `copilot/` | Copilot adapter: only its `targets` file and the per-machine instructions template | GitHub Copilot |
