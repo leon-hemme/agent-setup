@@ -7,6 +7,9 @@ docs  https://code.visualstudio.com/docs/agents/reference/custom-instructions-re
 docs  https://code.visualstudio.com/docs/agents/reference/agent-skills-reference
 home  ~/.copilot COPILOT_HOME
 found copilot code ~/.copilot ~/.vscode-server
+instructions copilot-instructions.md instructions/
+# No automatic notice of changed instructions: a userPromptSubmitted hook's output is dropped;
+# a postToolUse hook (additionalContext) could add one. /refresh-setup works by hand.
 link  instructions.md                   copilot-instructions.md
 link  skills/*                          skills/
 link  scripts/*                         scripts/
