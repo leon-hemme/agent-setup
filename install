@@ -144,6 +144,8 @@ class Adapter:
         self.home = None
         self.found_by = []
         self.rules = []  # (kind, src, dest)
+        self.instructions = []  # read by scripts/setup-instructions
+        self.instructions_line = 0
         self.read(REPO / tool / "targets")
 
     def fail(self, lineno, msg):
@@ -169,6 +171,11 @@ class Adapter:
                 self.home = Path(env) if env else default
             elif key == "found":
                 self.found_by = words
+            elif key == "instructions":
+                if not words:
+                    self.fail(lineno, "use 'instructions FILE|FOLDER/...'")
+                self.instructions = words
+                self.instructions_line = lineno
             elif key in ("link", "seed", "merge"):
                 if len(words) != 2:
                     self.fail(lineno, f"use '{key} SOURCE TARGET'")
@@ -188,6 +195,11 @@ class Adapter:
         for key, src, dest, lineno in self.rules:
             if self.target(dest) is None:
                 self.fail(lineno, f"target {dest} is outside the home folder")
+        for entry in self.instructions:
+            if entry.startswith("~/") or self.target(entry) is None:
+                self.fail(
+                    self.instructions_line, f"instructions {entry} is outside the home folder"
+                )
 
     def target(self, dest):
         """Target path for dest: relative to the tool's home, or to ~ with '~/'."""

@@ -49,12 +49,14 @@ Only for a tool you use and can test: agent tools change their paths often, and 
    docs  https://...                      the page each path comes from
    home  ~/.codex CODEX_HOME              the tool's folder, and the variable that moves it
    found codex ~/.codex                   a command or folder that shows it is installed
+   instructions AGENTS.md rules/          what it loads as instructions (folder/: its .md files)
    link  instructions.md AGENTS.md        repo file -> path in the tool's folder
    link  skills/*        ~/.agents/skills/  each entry of a folder; ~/ is relative to home
    seed  codex/local.md  local.md         copied once if missing, never overwritten
    merge codex/config.json config.json    JSON merged with the same file in extra folders
    ```
    Link `skills/*` and `scripts/*` into sibling folders (`<x>/skills/`, `<x>/scripts/`): skills reach the shared scripts at `../../scripts/`.
+   The `instructions` line is what `scripts/setup-instructions` lists for the refresh-setup skill and hooks.
 2. If the tool can't import a second file into its instructions, say in its `targets` comment how per-machine instructions work for it.
 3. Run `./install <tool>`, then check in the tool that it follows a rule from `instructions.md` and lists the skills. Add the tool to the table above.
 
