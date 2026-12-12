@@ -1,6 +1,7 @@
 name  Claude Code
 home  ~/.claude
 found claude ~/.claude
+instructions CLAUDE.md rules/
 link  instructions.md       AGENTS.md
 link  claude/CLAUDE.md      CLAUDE.md
 merge claude/settings.json  settings.json
